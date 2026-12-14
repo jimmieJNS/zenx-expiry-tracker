@@ -1,5 +1,5 @@
 <?php
-/** zenX Adhesive Expiry Tracker: batch-level expiry records. */
+/** zenX Expiry Tracker: batch-level expiry records. */
 class JnsAdhesiveExpiryManager
 {
     public static function table()
@@ -91,11 +91,11 @@ class JnsAdhesiveExpiryManager
         ];
     }
 
-    /** In-stock adhesive-like products with no active batch record (date unknown). */
+    /** In-stock expiry-sensitive products with no active batch record (date unknown). */
     public static function unknownCandidates($limit = 200)
     {
         global $db;
-        $kw = ['adhesive','sealant','caulk','epoxy','silicone','grout','thinset','thin-set','mastic','urethane','polyurethane','contact cement','floor patch','self-leveling','primer'];
+        $kw = ['adhesive','sealant','caulk','epoxy','silicone','grout','thinset','thin-set','mastic','urethane','polyurethane','contact cement','floor patch','self-leveling','primer','cleaner','chemical','paint','food','vitamin','medicine','supplement','battery','perishable','expires','use-by','best by'];
         $conds = [];
         foreach ($kw as $k) {
             $like = "'%" . zen_db_input($k) . "%'";

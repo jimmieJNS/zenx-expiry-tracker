@@ -1,5 +1,5 @@
 <?php
-/** Tools > Adhesive Expiry: batch-level expiry/use-by tracking. */
+/** Tools > Expiry Tracker: batch-level expiry/use-by tracking. */
 require 'includes/application_top.php';
 global $db, $messageStack;
 require_once dirname(__DIR__) . '/catalog/includes/classes/JnsAdhesiveExpiryManager.php';
@@ -83,7 +83,7 @@ if (!empty($_GET['pq'])) $searchResults = JnsAdhesiveExpiryManager::searchProduc
 <html <?php echo HTML_PARAMS; ?>>
 <head>
 <meta charset="<?php echo CHARSET; ?>">
-<title>Adhesive Expiry Tracker</title>
+<title>zenX Expiry Tracker</title>
 <?php require DIR_WS_INCLUDES . 'admin_html_head.php'; ?>
 <style>
 .jns-ae-expired{background:#f8d7da!important}
@@ -96,8 +96,8 @@ if (!empty($_GET['pq'])) $searchResults = JnsAdhesiveExpiryManager::searchProduc
 <body>
 <?php require DIR_WS_INCLUDES . 'header.php'; ?>
 <div class="container-fluid">
-<h1>Adhesive Expiry Tracker</h1>
-<p>Batch-level use-by dates for adhesives, sealants, caulks and epoxies.
+<h1>zenX Expiry Tracker</h1>
+<p>Batch-level use-by dates for anything that expires — adhesives, caulk, grout, cleaners, food, medicine, paint, chemicals and more.
 Expired batches are red, due within 60 days are amber, soonest expiry first.
 A batch is only part of a product's stock &mdash; the rest may have a different date.</p>
 
@@ -225,7 +225,7 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
 </form>
 
 <h2 style="margin-top:28px">In stock, date unknown (<?php echo count($unknown); ?>)</h2>
-<p>Adhesive/sealant-type products with stock on hand and no active batch record.
+<p>Expiry-sensitive products with stock on hand and no active batch record.
 Check the date on the can/tube and click to record it. Nothing here is assumed expired.</p>
 <table class="table table-bordered table-striped">
 <thead><tr><th>Product</th><th>Model</th><th>Stock qty</th><th></th></tr></thead>
