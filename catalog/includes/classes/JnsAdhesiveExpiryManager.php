@@ -1,0 +1,196 @@
+<?php
+/** zenX Adhesive Expiry Tracker: batch-level expiry records. */
+class JnsAdhesiveExpiryManager
+{
+    public static function table()
+    {
+        return defined('TABLE_JNS_ADHESIVE_EXPIRY_BATCHES')
+            ? TABLE_JNS_ADHESIVE_EXPIRY_BATCHES
+            : DB_PREFIX . 'jns_adhesive_expiry_batches';
+    }
+
+    public static function ensureSchema()
+    {
+        global $db;
+        $db->Execute("CREATE TABLE IF NOT EXISTS " . self::table() . " (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+            products_id INT UNSIGNED NOT NULL,
+            batch_qty INT NOT NULL DEFAULT 0,
+            expiry_date DATE NULL,
+            expiry_label VARCHAR(20) NOT NULL DEFAULT '',
+            location VARCHAR(120) NOT NULL DEFAULT '',
+            note VARCHAR(255) NOT NULL DEFAULT '',
+            received_date DATE NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'active',
+            created_by VARCHAR(80) NOT NULL DEFAULT '',
+            updated_by VARCHAR(80) NOT NULL DEFAULT '',
+            created_at DATETIME NULL,
+            updated_at DATETIME NULL,
+            PRIMARY KEY (id),
+            KEY idx_products (products_id),
+            KEY idx_status_expiry (status, expiry_date)
+        ) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4");
+    }
+
+    /** Parse YYYY-MM (use-by month -> last day) or YYYY-MM-DD. Returns [date,label] or null. */
+    public static function parseExpiry($raw)
+    {
+        $raw = trim((string)$raw);
+        if (preg_match('/^(\d{4})-(\d{2})$/', $raw, $m)) {
+            $y = (int)$m[1]; $mo = (int)$m[2];
+            if ($mo < 1 || $mo > 12) return null;
+            $last = (int)date('t', mktime(0, 0, 0, $mo, 1, $y));
+            return [sprintf('%04d-%02d-%02d', $y, $mo, $last), sprintf('%02d/%04d', $mo, $y)];
+        }
+        if (preg_match('/^(\d{2})\/(\d{4})$/', $raw, $m)) {
+            return self::parseExpiry($m[2] . '-' . $m[1]);
+        }
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $raw, $m)) {
+            if (!checkdate((int)$m[2], (int)$m[3], (int)$m[1])) return null;
+            return [$raw, $raw];
+        }
+        return null;
+    }
+
+    public static function batches($status = 'active', $q = '')
+    {
+        global $db;
+        $where = [];
+        if ($status !== 'all') $where[] = "b.status = '" . zen_db_input($status) . "'";
+        if ($q !== '') {
+            $like = "'%" . zen_db_input($q) . "%'";
+            $where[] = "(p.products_model LIKE $like OR pd.products_name LIKE $like OR b.location LIKE $like OR b.note LIKE $like)";
+        }
+        $sql = "SELECT b.*, p.products_model, p.products_quantity, p.products_status, pd.products_name,
+                (SELECT COALESCE(SUM(b2.batch_qty),0) FROM " . self::table() . " b2
+                  WHERE b2.products_id = b.products_id AND b2.status = 'active') AS active_batch_total
+                FROM " . self::table() . " b
+                LEFT JOIN " . TABLE_PRODUCTS . " p ON p.products_id = b.products_id
+                LEFT JOIN " . TABLE_PRODUCTS_DESCRIPTION . " pd
+                  ON pd.products_id = b.products_id AND pd.language_id = " . (int)$_SESSION['languages_id'] . "
+                " . ($where ? 'WHERE ' . implode(' AND ', $where) : '') . "
+                ORDER BY (b.expiry_date IS NULL), b.expiry_date ASC, pd.products_name ASC";
+        $rs = $db->Execute($sql);
+        $out = [];
+        while (!$rs->EOF) { $out[] = $rs->fields; $rs->MoveNext(); }
+        return $out;
+    }
+
+    public static function counts()
+    {
+        global $db;
+        $rs = $db->Execute("SELECT
+            SUM(status='active' AND expiry_date IS NOT NULL AND expiry_date < CURDATE()) AS expired,
+            SUM(status='active' AND expiry_date >= CURDATE() AND expiry_date <= DATE_ADD(CURDATE(), INTERVAL 60 DAY)) AS due60,
+            SUM(status='active') AS active_total
+            FROM " . self::table());
+        return [
+            'expired' => (int)($rs->fields['expired'] ?? 0),
+            'due60' => (int)($rs->fields['due60'] ?? 0),
+            'active' => (int)($rs->fields['active_total'] ?? 0),
+        ];
+    }
+
+    /** In-stock adhesive-like products with no active batch record (date unknown). */
+    public static function unknownCandidates($limit = 200)
+    {
+        global $db;
+        $kw = ['adhesive','sealant','caulk','epoxy','silicone','grout','thinset','thin-set','mastic','urethane','polyurethane','contact cement','floor patch','self-leveling','primer'];
+        $conds = [];
+        foreach ($kw as $k) {
+            $like = "'%" . zen_db_input($k) . "%'";
+            $conds[] = "pd.products_name LIKE $like";
+            $conds[] = "cd.categories_name LIKE $like";
+        }
+        $sql = "SELECT p.products_id, p.products_model, p.products_quantity, pd.products_name
+                FROM " . TABLE_PRODUCTS . " p
+                JOIN " . TABLE_PRODUCTS_DESCRIPTION . " pd
+                  ON pd.products_id = p.products_id AND pd.language_id = " . (int)$_SESSION['languages_id'] . "
+                LEFT JOIN " . TABLE_PRODUCTS_TO_CATEGORIES . " p2c ON p2c.products_id = p.products_id
+                LEFT JOIN " . TABLE_CATEGORIES_DESCRIPTION . " cd
+                  ON cd.categories_id = p2c.categories_id AND cd.language_id = " . (int)$_SESSION['languages_id'] . "
+                WHERE p.products_status = 1 AND p.products_quantity > 0
+                  AND (" . implode(' OR ', $conds) . ")
+                  AND NOT EXISTS (SELECT 1 FROM " . self::table() . " b
+                                  WHERE b.products_id = p.products_id AND b.status = 'active')
+                GROUP BY p.products_id
+                ORDER BY pd.products_name ASC
+                LIMIT " . (int)$limit;
+        $rs = $db->Execute($sql);
+        $out = [];
+        while (!$rs->EOF) { $out[] = $rs->fields; $rs->MoveNext(); }
+        return $out;
+    }
+
+    public static function searchProducts($q, $limit = 20)
+    {
+        global $db;
+        $like = "'%" . zen_db_input($q) . "%'";
+        $rs = $db->Execute("SELECT p.products_id, p.products_model, p.products_quantity, pd.products_name
+            FROM " . TABLE_PRODUCTS . " p
+            JOIN " . TABLE_PRODUCTS_DESCRIPTION . " pd
+              ON pd.products_id = p.products_id AND pd.language_id = " . (int)$_SESSION['languages_id'] . "
+            WHERE p.products_model LIKE $like OR pd.products_name LIKE $like
+            ORDER BY pd.products_name ASC LIMIT " . (int)$limit);
+        $out = [];
+        while (!$rs->EOF) { $out[] = $rs->fields; $rs->MoveNext(); }
+        return $out;
+    }
+
+    public static function product($pid)
+    {
+        global $db;
+        $rs = $db->Execute("SELECT p.products_id, p.products_model, p.products_quantity, pd.products_name
+            FROM " . TABLE_PRODUCTS . " p
+            JOIN " . TABLE_PRODUCTS_DESCRIPTION . " pd
+              ON pd.products_id = p.products_id AND pd.language_id = " . (int)$_SESSION['languages_id'] . "
+            WHERE p.products_id = " . (int)$pid . " LIMIT 1");
+        return $rs->EOF ? null : $rs->fields;
+    }
+
+    public static function save($data, $admin)
+    {
+        global $db;
+        $id = (int)($data['id'] ?? 0);
+        $fields = [
+            'products_id' => (int)$data['products_id'],
+            'batch_qty' => (int)$data['batch_qty'],
+            'expiry_date' => $data['expiry_date'],
+            'expiry_label' => (string)$data['expiry_label'],
+            'location' => (string)$data['location'],
+            'note' => (string)$data['note'],
+            'received_date' => $data['received_date'],
+            'status' => in_array($data['status'], ['active','used','discarded'], true) ? $data['status'] : 'active',
+            'updated_by' => (string)$admin,
+        ];
+        $set = [];
+        foreach ($fields as $k => $v) {
+            $set[] = $k . ' = ' . ($v === null ? 'NULL' : "'" . zen_db_input((string)$v) . "'");
+        }
+        if ($id > 0) {
+            $db->Execute("UPDATE " . self::table() . " SET " . implode(', ', $set)
+                . ", updated_at = NOW() WHERE id = " . $id);
+            $db->Execute("DELETE FROM " . TABLE_DB_CACHE);
+            return $id;
+        }
+        $db->Execute("INSERT INTO " . self::table() . " SET " . implode(', ', $set)
+            . ", created_by = '" . zen_db_input((string)$admin) . "', created_at = NOW(), updated_at = NOW()");
+        $newId = (int)$db->Insert_ID();
+        $db->Execute("DELETE FROM " . TABLE_DB_CACHE);
+        return $newId;
+    }
+
+    public static function get($id)
+    {
+        global $db;
+        $rs = $db->Execute("SELECT * FROM " . self::table() . " WHERE id = " . (int)$id . " LIMIT 1");
+        return $rs->EOF ? null : $rs->fields;
+    }
+
+    public static function delete($id)
+    {
+        global $db;
+        $db->Execute("DELETE FROM " . self::table() . " WHERE id = " . (int)$id);
+        $db->Execute("DELETE FROM " . TABLE_DB_CACHE);
+    }
+}
