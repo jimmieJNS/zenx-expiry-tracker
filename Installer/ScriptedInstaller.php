@@ -18,6 +18,15 @@ class ScriptedInstaller extends ScriptedInstallBase
         parent::executeInstall();
     }
 
+    protected function executeUpgrade($oldVersion = null)
+    {
+        // Idempotent: creates the batch table if missing, preserves data.
+        if (!defined('IS_ADMIN_FLAG')) define('IS_ADMIN_FLAG', true);
+        require_once dirname(__DIR__) . '/catalog/includes/classes/JnsAdhesiveExpiryManager.php';
+        JnsAdhesiveExpiryManager::ensureSchema();
+        parent::executeUpgrade($oldVersion);
+    }
+
     protected function executeUninstall()
     {
         // Keep batch data on uninstall.

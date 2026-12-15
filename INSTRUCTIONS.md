@@ -24,4 +24,16 @@
   thrown out) so it stops counting as active. Delete is for mistakes.
 - Check the page monthly: expired count first, then due-within-60-days.
 
-Uninstalling keeps the batch data table.
+## Upgrade
+
+Copy the new `JnsAdhesiveExpiry` folder over `zc_plugins/JnsAdhesiveExpiry/`,
+then Plugin Manager > Upgrade when prompted. Batch data is preserved.
+
+## Uninstall / purge
+
+Plugin Manager > Uninstall removes only the Tools menu registration; the
+`<prefix>jns_adhesive_expiry_batches` table is retained and reinstalling
+reuses it. To purge completely (irreversible, back up first), replace
+`<prefix>` with your `DB_PREFIX` (often empty), run
+`DROP TABLE IF EXISTS <prefix>jns_adhesive_expiry_batches;`, then delete
+`zc_plugins/JnsAdhesiveExpiry/`. No external service is contacted.
