@@ -1,10 +1,10 @@
 # zenX Expiry Tracker — Instructions
 
 ## Install
-1. Copy `JnsAdhesiveExpiry` into `zc_plugins/` (so the path is
-   `zc_plugins/JnsAdhesiveExpiry/v1.0.0/`).
+1. Copy `ZenxAdhesiveExpiry` into `zc_plugins/` (so the path is
+   `zc_plugins/ZenxAdhesiveExpiry/v1.0.3/`).
 2. Admin > Modules > Plugin Manager: install **zenX Expiry Tracker**.
-3. The page appears under **Tools > Expiry Tracker** for the Superuser
+3. The page appears under **Catalog > zenX Expiry Tracker** for the Superuser
    profile. Grant other profiles in Admin Access if wanted.
 
 ## Use
@@ -24,16 +24,8 @@
   thrown out) so it stops counting as active. Delete is for mistakes.
 - Check the page monthly: expired count first, then due-within-60-days.
 
-## Upgrade
+Uninstalling keeps the batch data table.
 
-Copy the new `JnsAdhesiveExpiry` folder over `zc_plugins/JnsAdhesiveExpiry/`,
-then Plugin Manager > Upgrade when prompted. Batch data is preserved.
+## Upgrading from v1.0.1 or earlier (plugin renamed in v1.0.2)
 
-## Uninstall / purge
-
-Plugin Manager > Uninstall removes only the Tools menu registration; the
-`<prefix>jns_adhesive_expiry_batches` table is retained and reinstalling
-reuses it. To purge completely (irreversible, back up first), replace
-`<prefix>` with your `DB_PREFIX` (often empty), run
-`DROP TABLE IF EXISTS <prefix>jns_adhesive_expiry_batches;`, then delete
-`zc_plugins/JnsAdhesiveExpiry/`. No external service is contacted.
+Copy the `ZenxAdhesiveExpiry` folder into `zc_plugins/`, then install **zenX Expiry Tracker** v1.0.3 from Admin > Plugins > Plugin Manager. Do not uninstall the old plugin first. The installer migrates the old registration, admin page and profile grants; configuration keys, settings and data are unchanged. Once v1.0.3 shows installed and enabled, delete the old plugin folder from `zc_plugins/`.

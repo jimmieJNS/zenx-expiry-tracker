@@ -1,12 +1,12 @@
 <?php
 /** zenX Expiry Tracker: batch-level expiry records. */
-class JnsAdhesiveExpiryManager
+class ZenxAdhesiveExpiryManager
 {
     public static function table()
     {
-        return defined('TABLE_JNS_ADHESIVE_EXPIRY_BATCHES')
-            ? TABLE_JNS_ADHESIVE_EXPIRY_BATCHES
-            : DB_PREFIX . 'jns_adhesive_expiry_batches';
+        return defined('TABLE_ZENX_ADHESIVE_EXPIRY_BATCHES')
+            ? TABLE_ZENX_ADHESIVE_EXPIRY_BATCHES
+            : DB_PREFIX . 'zenx_adhesive_expiry_batches';
     }
 
     public static function ensureSchema()
@@ -160,7 +160,7 @@ class JnsAdhesiveExpiryManager
             'location' => (string)$data['location'],
             'note' => (string)$data['note'],
             'received_date' => $data['received_date'],
-            'status' => in_array($data['status'], ['active','used','discarded'], true) ? $data['status'] : 'active',
+            'status' => in_array($data['status'] ?? 'active', ['active','used','discarded'], true) ? $data['status'] : 'active',
             'updated_by' => (string)$admin,
         ];
         $set = [];
@@ -193,4 +193,10 @@ class JnsAdhesiveExpiryManager
         $db->Execute("DELETE FROM " . self::table() . " WHERE id = " . (int)$id);
         $db->Execute("DELETE FROM " . TABLE_DB_CACHE);
     }
+}
+
+// Legacy class-name alias so companion plugins/templates that
+// still reference the pre-rename name keep working.
+if (!class_exists('JnsAdhesiveExpiryManager', false)) {
+    class_alias('ZenxAdhesiveExpiryManager', 'JnsAdhesiveExpiryManager');
 }
