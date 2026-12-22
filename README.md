@@ -17,3 +17,7 @@ GPL-2.0-or-later. See INSTRUCTIONS.md.
 ## Upgrading from v1.0.1 or earlier (plugin renamed in v1.0.2)
 
 Copy the `ZenxAdhesiveExpiry` folder into `zc_plugins/`, then install **zenX Expiry Tracker** v1.0.3 from Admin > Plugins > Plugin Manager. Do not uninstall the old plugin first. The installer migrates the old registration, admin page and profile grants; configuration keys, settings and data are unchanged. Once v1.0.3 shows installed and enabled, delete the old plugin folder from `zc_plugins/`.
+
+## v1.0.4 (2026-12-21)
+
+admin layout cleanup — How It Works help, status badges, dark-mode readable cards/rows. Layout only — no settings, data or behavior changes.

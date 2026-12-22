@@ -97,6 +97,31 @@ if (!empty($_GET['pq'])) $searchResults = ZenxAdhesiveExpiryManager::searchProdu
 .zenx-ae-cards{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
 .zenx-ae-card{border:1px solid #ccc;border-radius:8px;padding:10px 16px;min-width:140px}
 .zenx-ae-card b{font-size:22px;display:block}
+.zxmg-help{border:1px solid #dbe3ec;border-radius:12px;background:#fff;color:#1c2733;padding:12px 16px;margin:14px 0}
+.zxmg-help>summary{cursor:pointer;font-weight:700;font-size:16px;list-style:none}
+.zxmg-help>summary::-webkit-details-marker{display:none}
+.zxmg-help>summary:before{content:"\25B8 ";color:#2b6cb0}
+.zxmg-help[open]>summary:before{content:"\25BE "}
+.zxmg-help div{margin-top:8px}
+.zxmg-badge{display:inline-block;padding:3px 10px;border-radius:999px;background:#e8eef5;color:#1b3a5c;font-size:12px;font-weight:700;white-space:nowrap}
+.zxmg-badge.good{background:#dff2e2;color:#14532d}
+.zxmg-badge.warn{background:#fdf0d3;color:#713f12}
+.zxmg-badge.bad{background:#fbe0e0;color:#7f1d1d}
+.zxmg-badge.muted{background:#e5e7eb;color:#374151}
+.zxmg-savebar{position:sticky;bottom:0;z-index:25;display:flex;gap:14px;align-items:center;flex-wrap:wrap;background:#fff;border:1px solid #dbe3ec;border-radius:12px;padding:13px 16px;margin-top:16px;box-shadow:0 -2px 10px rgba(0,0,0,.08);color:#1c2733}
+.zxmg-unsaved{display:none;font-weight:700;color:#92400e;background:#fef3c7;border-radius:999px;padding:5px 13px}
+.zxmg-unsaved.on{display:inline-block}
+body.zenx-admin-skin.zenx-dark .zxmg-help{background:#1e242e;border-color:#39434f;color:#e2e8f0}
+body.zenx-admin-skin.zenx-dark .zxmg-badge{background:#31435a;color:#d6e7f8}
+body.zenx-admin-skin.zenx-dark .zxmg-badge.good{background:#1d4028;color:#b7e4c7}
+body.zenx-admin-skin.zenx-dark .zxmg-badge.warn{background:#4a3a17;color:#f5dfae}
+body.zenx-admin-skin.zenx-dark .zxmg-badge.bad{background:#4a2222;color:#f3c2c2}
+body.zenx-admin-skin.zenx-dark .zxmg-badge.muted{background:#374151;color:#e5e7eb}
+body.zenx-admin-skin.zenx-dark .zxmg-savebar{background:#232b36;border-color:#39434f;color:#e2e8f0}
+body.zenx-admin-skin.zenx-dark .zxmg-unsaved{color:#fde68a;background:#4a3a17}
+body.zenx-admin-skin.zenx-dark .zenx-ae-card{background:#1e242e;border-color:#39434f;color:#e2e8f0}
+body.zenx-admin-skin.zenx-dark .zenx-ae-expired{background:#4a2222!important;color:#f3c2c2}
+body.zenx-admin-skin.zenx-dark .zenx-ae-due60{background:#4a3a17!important;color:#f5dfae}
 </style>
 </head>
 <body>
@@ -106,6 +131,10 @@ if (!empty($_GET['pq'])) $searchResults = ZenxAdhesiveExpiryManager::searchProdu
 <p>Batch-level use-by dates for anything that expires — adhesives, caulk, grout, cleaners, food, medicine, paint, chemicals and more.
 Expired batches are red, due within 60 days are amber, soonest expiry first.
 A batch is only part of a product's stock &mdash; the rest may have a different date.</p>
+<details class="zxmg-help"><summary>How It Works</summary><div>
+<p>Add a batch: search the product by model or name, click it, enter the batch quantity and the use-by date off the package (a month like 2025-07 means use by the end of that month), then <strong>Add batch</strong>. One product can have several batches with different dates.</p>
+<p>The list is soonest-expiry first: <span class="zxmg-badge bad">Expired</span> <span class="zxmg-badge warn">Due within 60 days</span> <span class="zxmg-badge good">Active</span> <span class="zxmg-badge muted">Used / Discarded</span>. When a batch is sold through, edit it to Used (or Discarded if thrown out); delete is only for mistakes. Work the &ldquo;In stock, date unknown&rdquo; list as you check packages, and check this page monthly &mdash; expired count first.</p>
+</div></details>
 
 <div class="zenx-ae-cards">
   <div class="zenx-ae-card"><b><?php echo $counts['expired']; ?></b>Expired batches</div>
@@ -145,7 +174,7 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
 ?>
 <tr class="<?php echo $cls; ?>">
   <td><?php echo zenx_ae_e($b['expiry_label'] !== '' ? $b['expiry_label'] : ($b['expiry_date'] ?? 'unknown')); ?>
-      <?php if ($cls === 'zenx-ae-expired') echo '<strong>EXPIRED</strong>'; ?></td>
+      <?php if ($cls === 'zenx-ae-expired') echo ' <span class="zxmg-badge bad">EXPIRED</span>'; elseif ($cls === 'zenx-ae-due60') echo ' <span class="zxmg-badge warn">Due within 60 days</span>'; ?></td>
   <td><strong><?php echo zenx_ae_e($b['products_name']); ?></strong><br>
       <small><?php echo zenx_ae_e($b['products_model']); ?></small></td>
   <td><?php echo (int)$b['batch_qty']; ?></td>
@@ -154,7 +183,7 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
   <td><?php echo zenx_ae_e($b['location']); ?></td>
   <td><?php echo zenx_ae_e($b['note']); ?></td>
   <td><?php echo zenx_ae_e($b['received_date'] ?? ''); ?></td>
-  <td><?php echo zenx_ae_e($b['status']); ?></td>
+  <td><span class="zxmg-badge <?php echo $b['status'] === 'active' ? 'good' : 'muted'; ?>"><?php echo zenx_ae_e(ucfirst((string)$b['status'])); ?></span></td>
   <td><small><?php echo zenx_ae_e($b['updated_by']); ?><br><?php echo zenx_ae_e($b['updated_at'] ?? ''); ?></small></td>
   <td style="white-space:nowrap">
     <a class="btn btn-xs btn-default" href="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY, 'edit=' . (int)$b['id']); ?>">Edit</a>
