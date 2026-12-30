@@ -130,6 +130,9 @@ class ScriptedInstaller extends ScriptedInstallBase
         zen_deregister_admin_pages(['toolsZenxAdhesiveExpiry']);
         zen_register_admin_page('toolsZenxAdhesiveExpiry', 'BOX_TOOLS_ZENX_ADHESIVE_EXPIRY',
             'FILENAME_ZENX_ADHESIVE_EXPIRY', '', 'catalog', 'Y', 30);
+        if (!defined('IS_ADMIN_FLAG')) define('IS_ADMIN_FLAG', true);
+        require_once dirname(__DIR__) . '/catalog/includes/classes/ZenxAdhesiveExpiryManager.php';
+        ZenxAdhesiveExpiryManager::ensureSchema();
         global $db;
         $db->Execute("INSERT IGNORE INTO " . TABLE_ADMIN_PAGES_TO_PROFILES
             . " (profile_id, page_key) VALUES (1, 'toolsZenxAdhesiveExpiry')");

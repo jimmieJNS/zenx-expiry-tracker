@@ -30,6 +30,64 @@ class ZenxAdhesiveExpiryManager
             KEY idx_products (products_id),
             KEY idx_status_expiry (status, expiry_date)
         ) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4");
+        $db->Execute("CREATE TABLE IF NOT EXISTS " . self::productsTable() . " (
+            products_id INT UNSIGNED NOT NULL,
+            enabled TINYINT NOT NULL DEFAULT 0,
+            updated_by VARCHAR(80) NOT NULL DEFAULT '',
+            updated_at DATETIME NULL,
+            PRIMARY KEY (products_id)
+        ) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4");
+    }
+
+    public static function productsTable()
+    {
+        return DB_PREFIX . 'zenx_adhesive_expiry_products';
+    }
+
+    /** Per-product opt-in (v1.0.6). No row yet = on only when batches exist. */
+    public static function isEnabled($pid)
+    {
+        global $db;
+        self::ensureSchema();
+        $rs = $db->Execute("SELECT enabled FROM " . self::productsTable()
+            . " WHERE products_id = " . (int)$pid . " LIMIT 1");
+        if (!$rs->EOF) return (int)$rs->fields['enabled'] === 1;
+        $rs = $db->Execute("SELECT COUNT(*) AS c FROM " . self::table()
+            . " WHERE products_id = " . (int)$pid);
+        return (int)$rs->fields['c'] > 0;
+    }
+
+    public static function setEnabled($pid, $enabled, $admin)
+    {
+        global $db;
+        self::ensureSchema();
+        $db->Execute("INSERT INTO " . self::productsTable()
+            . " (products_id, enabled, updated_by, updated_at) VALUES ("
+            . (int)$pid . ", " . ($enabled ? 1 : 0) . ", '"
+            . zen_db_input((string)$admin) . "', NOW())"
+            . " ON DUPLICATE KEY UPDATE enabled = VALUES(enabled),"
+            . " updated_by = VALUES(updated_by), updated_at = NOW()");
+        $db->Execute("DELETE FROM " . TABLE_DB_CACHE);
+        return self::isEnabled($pid);
+    }
+
+    public static function batchesForProduct($pid)
+    {
+        global $db;
+        self::ensureSchema();
+        $rs = $db->Execute("SELECT * FROM " . self::table()
+            . " WHERE products_id = " . (int)$pid
+            . " ORDER BY (expiry_date IS NULL), expiry_date ASC, id ASC");
+        $out = [];
+        while (!$rs->EOF) { $out[] = $rs->fields; $rs->MoveNext(); }
+        return $out;
+    }
+
+    /** SQL fragment: product not explicitly switched off. */
+    private static function notDisabledSql($alias)
+    {
+        return "NOT EXISTS (SELECT 1 FROM " . self::productsTable() . " ep"
+            . " WHERE ep.products_id = " . $alias . ".products_id AND ep.enabled = 0)";
     }
 
     /** Parse YYYY-MM (use-by month -> last day) or YYYY-MM-DD. Returns [date,label] or null. */
@@ -55,7 +113,8 @@ class ZenxAdhesiveExpiryManager
     public static function batches($status = 'active', $q = '')
     {
         global $db;
-        $where = [];
+        self::ensureSchema();
+        $where = [self::notDisabledSql('b')];
         if ($status !== 'all') $where[] = "b.status = '" . zen_db_input($status) . "'";
         if ($q !== '') {
             $like = "'%" . zen_db_input($q) . "%'";
@@ -83,7 +142,7 @@ class ZenxAdhesiveExpiryManager
             SUM(status='active' AND expiry_date IS NOT NULL AND expiry_date < CURDATE()) AS expired,
             SUM(status='active' AND expiry_date >= CURDATE() AND expiry_date <= DATE_ADD(CURDATE(), INTERVAL 60 DAY)) AS due60,
             SUM(status='active') AS active_total
-            FROM " . self::table());
+            FROM " . self::table() . " b WHERE " . self::notDisabledSql('b'));
         return [
             'expired' => (int)($rs->fields['expired'] ?? 0),
             'due60' => (int)($rs->fields['due60'] ?? 0),
@@ -110,6 +169,7 @@ class ZenxAdhesiveExpiryManager
                 LEFT JOIN " . TABLE_CATEGORIES_DESCRIPTION . " cd
                   ON cd.categories_id = p2c.categories_id AND cd.language_id = " . (int)$_SESSION['languages_id'] . "
                 WHERE p.products_status = 1 AND p.products_quantity > 0
+                  AND " . self::notDisabledSql('p') . "
                   AND (" . implode(' OR ', $conds) . ")
                   AND NOT EXISTS (SELECT 1 FROM " . self::table() . " b
                                   WHERE b.products_id = p.products_id AND b.status = 'active')
@@ -167,6 +227,7 @@ class ZenxAdhesiveExpiryManager
         foreach ($fields as $k => $v) {
             $set[] = $k . ' = ' . ($v === null ? 'NULL' : "'" . zen_db_input((string)$v) . "'");
         }
+        self::setEnabled((int)$data['products_id'], true, $admin);
         if ($id > 0) {
             $db->Execute("UPDATE " . self::table() . " SET " . implode(', ', $set)
                 . ", updated_at = NOW() WHERE id = " . $id);

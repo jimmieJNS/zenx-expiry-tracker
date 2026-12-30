@@ -33,3 +33,8 @@ Copy the `ZenxAdhesiveExpiry` folder into `zc_plugins/`, then install **zenX Exp
 ## v1.0.4 (2026-12-21)
 
 admin layout cleanup — How It Works help, status badges, dark-mode readable cards/rows. Layout only — no settings, data or behavior changes.
+
+
+## Product edit page (v1.0.6)
+
+Edit any product > Inventory & IDs > **Enable expiry tracker for this product**. Off: no expiry fields and the product is left out of the tracker. On: list, add, edit and delete that product's batches in place — the same records as Catalog > zenX Expiry Tracker, synced both ways. Turning it off keeps existing batches but hides them from the tracker.

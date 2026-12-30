@@ -25,19 +25,52 @@ function zenx_ae_token() {
         . zenx_ae_e($_SESSION['securityToken'] ?? '') . '">';
 }
 
+function zenx_ae_product_state($pid) {
+    return [
+        'ok' => true,
+        'products_id' => (int)$pid,
+        'enabled' => ZenxAdhesiveExpiryManager::isEnabled($pid),
+        'batches' => ZenxAdhesiveExpiryManager::batchesForProduct($pid),
+    ];
+}
+function zenx_ae_json($payload) {
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($payload);
+    require DIR_WS_INCLUDES . 'application_bottom.php';
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $zenxAeAjax = !empty($_POST['zenx_ae_ajax']);
     if (!isset($_POST['securityToken'])
         || !hash_equals((string)($_SESSION['securityToken'] ?? ''), (string)$_POST['securityToken'])) {
+        if ($zenxAeAjax) zenx_ae_json(['ok' => false, 'error' => 'Security token mismatch. Refresh the page and try again.']);
         $messageStack->add_session('Security token mismatch. Please try again.', 'error');
         zen_redirect(zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY));
     }
     $action = (string)($_POST['zenx_ae_action'] ?? '');
+    if ($action === 'product_state' || $action === 'toggle') {
+        $pid = (int)($_POST['products_id'] ?? 0);
+        if ($pid <= 0 || !ZenxAdhesiveExpiryManager::product($pid)) {
+            zenx_ae_json(['ok' => false, 'error' => 'Product not found. Save the product first.']);
+        }
+        if ($action === 'toggle') {
+            ZenxAdhesiveExpiryManager::setEnabled($pid, !empty($_POST['enabled']), zenx_ae_admin());
+        }
+        zenx_ae_json(zenx_ae_product_state($pid));
+    }
     if ($action === 'delete') {
         $id = (int)($_POST['id'] ?? 0);
+        $delPid = (int)($_POST['products_id'] ?? 0);
         if ($id > 0) {
+            if ($delPid <= 0) {
+                $row = ZenxAdhesiveExpiryManager::get($id);
+                $delPid = $row ? (int)$row['products_id'] : 0;
+            }
             ZenxAdhesiveExpiryManager::delete($id);
             $messageStack->add_session('Batch #' . $id . ' deleted.', 'success');
         }
+        if ($zenxAeAjax) zenx_ae_json(zenx_ae_product_state($delPid));
     } elseif ($action === 'save') {
         $pid = (int)($_POST['products_id'] ?? 0);
         $qty = (int)($_POST['batch_qty'] ?? 0);
@@ -50,6 +83,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($parsed === null) $errors[] = 'Expiry must be a month (YYYY-MM) or a full date (YYYY-MM-DD).';
         if ($received !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $received)) $errors[] = 'Received date must be YYYY-MM-DD.';
         if ($errors) {
+            if ($zenxAeAjax) zenx_ae_json(['ok' => false, 'error' => implode(' ', $errors)]);
             foreach ($errors as $err) $messageStack->add_session($err, 'error');
         } else {
             $id = ZenxAdhesiveExpiryManager::save([
@@ -64,6 +98,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'status' => (string)($_POST['status'] ?? 'active'),
             ], zenx_ae_admin());
             $messageStack->add_session('Batch #' . $id . ' saved.', 'success');
+            if ($zenxAeAjax) zenx_ae_json(zenx_ae_product_state($pid));
         }
     }
     zen_redirect(zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY));
@@ -133,7 +168,7 @@ Expired batches are red, due within 60 days are amber, soonest expiry first.
 A batch is only part of a product's stock &mdash; the rest may have a different date.</p>
 <details class="zxmg-help"><summary>How It Works</summary><div>
 <p>Add a batch: search the product by model or name, click it, enter the batch quantity and the use-by date off the package (a month like 2025-07 means use by the end of that month), then <strong>Add batch</strong>. One product can have several batches with different dates.</p>
-<p>The list is soonest-expiry first: <span class="zxmg-badge bad">Expired</span> <span class="zxmg-badge warn">Due within 60 days</span> <span class="zxmg-badge good">Active</span> <span class="zxmg-badge muted">Used / Discarded</span>. When a batch is sold through, edit it to Used (or Discarded if thrown out); delete is only for mistakes. Work the &ldquo;In stock, date unknown&rdquo; list as you check packages, and check this page monthly &mdash; expired count first.</p>
+<p>The list is soonest-expiry first: <span class="zxmg-badge bad">Expired</span> <span class="zxmg-badge warn">Due within 60 days</span> <span class="zxmg-badge good">Active</span> <span class="zxmg-badge muted">Used / Discarded</span>. When a batch is sold through, edit it to Used (or Discarded if thrown out); delete is only for mistakes. You can also edit batches right on the product: Catalog &gt; Categories/Products &gt; edit a product &gt; Inventory &amp; IDs &gt; <strong>Enable expiry tracker for this product</strong>. Same records, either screen. Work the &ldquo;In stock, date unknown&rdquo; list as you check packages, and check this page monthly &mdash; expired count first.</p>
 </div></details>
 
 <div class="zenx-ae-cards">
