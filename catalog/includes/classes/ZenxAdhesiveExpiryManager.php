@@ -41,9 +41,15 @@ class ZenxAdhesiveExpiryManager
         }
         $db->Execute("CREATE TABLE IF NOT EXISTS " . self::settingsTable() . " (
             setting_key VARCHAR(64) NOT NULL,
-            setting_value VARCHAR(255) NOT NULL DEFAULT '',
+            setting_value VARCHAR(1000) NOT NULL DEFAULT '',
             PRIMARY KEY (setting_key)
         ) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4");
+        // v1.0.13: keyword/hint settings can exceed the old 255 chars.
+        $col = $db->Execute("SHOW COLUMNS FROM " . self::settingsTable() . " LIKE 'setting_value'");
+        if (!$col->EOF && stripos((string)$col->fields['Type'], 'varchar(255)') !== false) {
+            $db->Execute("ALTER TABLE " . self::settingsTable()
+                . " MODIFY setting_value VARCHAR(1000) NOT NULL DEFAULT ''");
+        }
         foreach (self::defaults() as $k => $v) {
             $db->Execute("INSERT IGNORE INTO " . self::settingsTable()
                 . " (setting_key, setting_value) VALUES ('" . zen_db_input($k) . "', '"
@@ -73,7 +79,13 @@ class ZenxAdhesiveExpiryManager
         return [
             'alert_banner_enabled' => '1',    // expired/due-soon banner in admin
             'alert_snooze_days' => '5,10,15,20,25', // Remind-me-in choices (days)
-            'alert_days' => '60',             // due-soon window for the banner
+            'alert_days' => '60',             // due-soon window (banner, counts, tracker page)
+            'unknown_candidate_keywords' => 'expires,use-by,best by,perishable,food,medicine,vitamin,supplement,battery,paint,chemical,cleaner,primer,adhesive,sealant',
+            'unknown_candidate_limit' => '200',
+            'product_search_limit' => '20',
+            'batch_statuses' => 'active,used,discarded', // first = live/default status
+            'unknown_list_hint' => 'Check the date on the package and click to record it. Nothing here is assumed expired.',
+            'review_hint' => 'check this page regularly',
         ];
     }
 
@@ -103,6 +115,16 @@ class ZenxAdhesiveExpiryManager
             if ($k === 'alert_banner_enabled') $v = ($v === '1') ? '1' : '0';
             if ($k === 'alert_snooze_days') $v = implode(',', self::snoozeDayChoices($v));
             if ($k === 'alert_days') $v = (string)max(1, min(365, (int)$v));
+            if ($k === 'unknown_candidate_limit') $v = (string)max(1, min(1000, (int)$v));
+            if ($k === 'product_search_limit') $v = (string)max(1, min(100, (int)$v));
+            if ($k === 'batch_statuses') $v = implode(',', self::batchStatuses($v));
+            if ($k === 'unknown_candidate_keywords') {
+                $v = implode(',', self::unknownKeywords($v));
+            }
+            if ($k === 'unknown_list_hint' || $k === 'review_hint') {
+                $v = substr($v, 0, 500);
+                if ($v === '') $v = $def;
+            }
             $db->Execute("INSERT INTO " . self::settingsTable()
                 . " (setting_key, setting_value) VALUES ('" . zen_db_input($k) . "', '"
                 . zen_db_input($v) . "') ON DUPLICATE KEY UPDATE setting_value = '"
@@ -130,6 +152,56 @@ class ZenxAdhesiveExpiryManager
         sort($days);
         $days = array_slice($days, 0, 10);
         return $days !== [] ? $days : [5, 10, 15, 20, 25];
+    }
+
+    /** Batch statuses from the setting: comma list, first is the live
+     *  (default) status used by counts/banner. Invalid/empty input
+     *  falls back to active,used,discarded. */
+    public static function batchStatuses($raw = null)
+    {
+        if ($raw === null) {
+            $s = self::settings();
+            $raw = (string)($s['batch_statuses'] ?? '');
+        }
+        $out = [];
+        foreach (explode(',', (string)$raw) as $part) {
+            $part = strtolower(trim($part));
+            if ($part !== '' && preg_match('/^[a-z0-9_-]{1,20}$/', $part)
+                && !in_array($part, $out, true)) {
+                $out[] = $part;
+            }
+        }
+        return $out !== [] ? $out : ['active', 'used', 'discarded'];
+    }
+
+    /** The live/default batch status (first in batch_statuses). */
+    public static function activeStatus()
+    {
+        $statuses = self::batchStatuses();
+        return $statuses[0];
+    }
+
+    /** Unknown-date candidate keywords from the setting (comma list,
+     *  matched on product + category name). Empty setting = no list. */
+    public static function unknownKeywords($raw = null)
+    {
+        if ($raw === null) {
+            $s = self::settings();
+            $raw = (string)($s['unknown_candidate_keywords'] ?? '');
+        }
+        $out = [];
+        foreach (explode(',', (string)$raw) as $part) {
+            $part = trim($part);
+            if ($part !== '' && !in_array($part, $out, true)) $out[] = substr($part, 0, 60);
+        }
+        return $out;
+    }
+
+    /** Due-soon window in days (alert_days setting). */
+    public static function alertDays()
+    {
+        $s = self::settings();
+        return max(1, min(365, (int)($s['alert_days'] ?? 60)));
     }
 
 
@@ -200,10 +272,11 @@ class ZenxAdhesiveExpiryManager
         return null;
     }
 
-    public static function batches($status = 'active', $q = '')
+    public static function batches($status = null, $q = '')
     {
         global $db;
         self::ensureSchema();
+        if ($status === null) $status = self::activeStatus();
         $where = [self::notDisabledSql('b')];
         if ($status !== 'all') $where[] = "b.status = '" . zen_db_input($status) . "'";
         if ($q !== '') {
@@ -212,7 +285,8 @@ class ZenxAdhesiveExpiryManager
         }
         $sql = "SELECT b.*, p.products_model, p.products_quantity, p.products_status, pd.products_name,
                 (SELECT COALESCE(SUM(b2.batch_qty),0) FROM " . self::table() . " b2
-                  WHERE b2.products_id = b.products_id AND b2.status = 'active') AS active_batch_total
+                  WHERE b2.products_id = b.products_id AND b2.status = '"
+                . zen_db_input(self::activeStatus()) . "') AS active_batch_total
                 FROM " . self::table() . " b
                 LEFT JOIN " . TABLE_PRODUCTS . " p ON p.products_id = b.products_id
                 LEFT JOIN " . TABLE_PRODUCTS_DESCRIPTION . " pd
@@ -228,23 +302,33 @@ class ZenxAdhesiveExpiryManager
     public static function counts()
     {
         global $db;
+        // v1.0.13: due-soon window is the alert_days setting (was a
+        // hardcoded 60 that could disagree with the banner).
+        $days = self::alertDays();
+        $active = zen_db_input(self::activeStatus());
         $rs = $db->Execute("SELECT
-            SUM(status='active' AND expiry_date IS NOT NULL AND expiry_date < CURDATE()) AS expired,
-            SUM(status='active' AND expiry_date >= CURDATE() AND expiry_date <= DATE_ADD(CURDATE(), INTERVAL 60 DAY)) AS due60,
-            SUM(status='active') AS active_total
+            SUM(status='" . $active . "' AND expiry_date IS NOT NULL AND expiry_date < CURDATE()) AS expired,
+            SUM(status='" . $active . "' AND expiry_date >= CURDATE() AND expiry_date <= DATE_ADD(CURDATE(), INTERVAL " . $days . " DAY)) AS due_soon,
+            SUM(status='" . $active . "') AS active_total
             FROM " . self::table() . " b WHERE " . self::notDisabledSql('b'));
         return [
             'expired' => (int)($rs->fields['expired'] ?? 0),
-            'due60' => (int)($rs->fields['due60'] ?? 0),
+            'due60' => (int)($rs->fields['due_soon'] ?? 0), // legacy key
+            'due_soon' => (int)($rs->fields['due_soon'] ?? 0),
             'active' => (int)($rs->fields['active_total'] ?? 0),
         ];
     }
 
     /** In-stock expiry-sensitive products with no active batch record (date unknown). */
-    public static function unknownCandidates($limit = 200)
+    public static function unknownCandidates($limit = null)
     {
         global $db;
-        $kw = ['adhesive','sealant','caulk','epoxy','silicone','grout','thinset','thin-set','mastic','urethane','polyurethane','contact cement','floor patch','self-leveling','primer','cleaner','chemical','paint','food','vitamin','medicine','supplement','battery','perishable','expires','use-by','best by'];
+        if ($limit === null) {
+            $s = self::settings();
+            $limit = max(1, min(1000, (int)($s['unknown_candidate_limit'] ?? 200)));
+        }
+        $kw = self::unknownKeywords();
+        if ($kw === []) return [];
         $conds = [];
         foreach ($kw as $k) {
             $like = "'%" . zen_db_input($k) . "%'";
@@ -262,7 +346,8 @@ class ZenxAdhesiveExpiryManager
                   AND " . self::notDisabledSql('p') . "
                   AND (" . implode(' OR ', $conds) . ")
                   AND NOT EXISTS (SELECT 1 FROM " . self::table() . " b
-                                  WHERE b.products_id = p.products_id AND b.status = 'active')
+                                  WHERE b.products_id = p.products_id AND b.status = '"
+                . zen_db_input(self::activeStatus()) . "')
                 GROUP BY p.products_id
                 ORDER BY pd.products_name ASC
                 LIMIT " . (int)$limit;
@@ -272,9 +357,13 @@ class ZenxAdhesiveExpiryManager
         return $out;
     }
 
-    public static function searchProducts($q, $limit = 20)
+    public static function searchProducts($q, $limit = null)
     {
         global $db;
+        if ($limit === null) {
+            $s = self::settings();
+            $limit = max(1, min(100, (int)($s['product_search_limit'] ?? 20)));
+        }
         $like = "'%" . zen_db_input($q) . "%'";
         $rs = $db->Execute("SELECT p.products_id, p.products_model, p.products_quantity, pd.products_name
             FROM " . TABLE_PRODUCTS . " p
@@ -311,7 +400,8 @@ class ZenxAdhesiveExpiryManager
             'note' => (string)$data['note'],
             'received_date' => $data['received_date'] ?? null,
             'purchased_date' => $data['purchased_date'] ?? null,
-            'status' => in_array($data['status'] ?? 'active', ['active','used','discarded'], true) ? $data['status'] : 'active',
+            'status' => in_array($data['status'] ?? '', self::batchStatuses(), true)
+                ? $data['status'] : self::activeStatus(),
             'updated_by' => (string)$admin,
         ];
         $set = [];

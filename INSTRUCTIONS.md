@@ -2,7 +2,7 @@
 
 ## Install
 1. Copy `ZenxAdhesiveExpiry` into `zc_plugins/` (so the path is
-   `zc_plugins/ZenxAdhesiveExpiry/v1.0.12/`).
+   `zc_plugins/ZenxAdhesiveExpiry/v1.0.13/`).
 2. Admin > Modules > Plugin Manager: install **zenX Expiry Tracker**.
 3. The page appears under **Catalog > zenX Expiry Tracker** for the Superuser
    profile. Grant other profiles in Admin Access if wanted.
@@ -28,7 +28,7 @@ Uninstalling keeps the batch data table.
 
 ## Upgrading from v1.0.1 or earlier (plugin renamed in v1.0.2)
 
-Copy the `ZenxAdhesiveExpiry` folder into `zc_plugins/`, then install **zenX Expiry Tracker** v1.0.12 from Admin > Plugins > Plugin Manager. Do not uninstall the old plugin first. The installer migrates the old registration, admin page and profile grants; configuration keys, settings and data are unchanged. Once v1.0.12 shows installed and enabled, delete the old plugin folder from `zc_plugins/`.
+Copy the `ZenxAdhesiveExpiry` folder into `zc_plugins/`, then install **zenX Expiry Tracker** v1.0.13 from Admin > Plugins > Plugin Manager. Do not uninstall the old plugin first. The installer migrates the old registration, admin page and profile grants; configuration keys, settings and data are unchanged. Once v1.0.13 shows installed and enabled, delete the old plugin folder from `zc_plugins/`.
 
 ## v1.0.4 (2026-12-21)
 
@@ -44,6 +44,10 @@ Edit any product > Inventory & IDs > **Enable expiry tracker for this product**.
 
 - Direct-access guards: opening a plugin PHP file by its web address now shows "Illegal Access" instead of a server error.
 
+
+## v1.0.13 (2026-12-30)
+
+Hardcoded values moved to Settings on the tracker page, defaults shown beside each field: due-soon counts and the tracker page now use the due-soon window setting (was a fixed 60 that could disagree with the banner), unknown-date candidate keywords and list limit, product search limit, batch statuses (comma list; first is the live/default status used by counts and the banner - renaming a status does not rename existing batches), unknown-list hint and review hint wording. Existing batches, banner on/off and snooze choices are unchanged.
 
 ## v1.0.12 (2026-12-30)
 

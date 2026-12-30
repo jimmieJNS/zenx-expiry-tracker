@@ -39,7 +39,7 @@ class zcObserverZenxAdhesiveExpiry extends base
                 . " LEFT JOIN " . TABLE_PRODUCTS . " p ON p.products_id = b.products_id"
                 . " LEFT JOIN " . TABLE_PRODUCTS_DESCRIPTION . " pd ON pd.products_id = b.products_id"
                 . " AND pd.language_id = " . (int)($_SESSION['languages_id'] ?? 1)
-                . " WHERE b.status = 'active' AND b.expiry_date IS NOT NULL"
+                . " WHERE b.status = '" . zen_db_input($this->activeStatus($bs)) . "' AND b.expiry_date IS NOT NULL"
                 . " AND b.expiry_date <= DATE_ADD(CURDATE(), INTERVAL " . $days . " DAY)"
                 . " AND NOT EXISTS (SELECT 1 FROM " . DB_PREFIX . "zenx_adhesive_expiry_products ep"
                 . " WHERE ep.products_id = b.products_id AND ep.enabled = 0)"
@@ -92,6 +92,7 @@ class zcObserverZenxAdhesiveExpiry extends base
         }
         $pid = max(0, (int)($_GET['pID'] ?? $_GET['products_id'] ?? 0));
         $cfg = [
+            'statuses' => $this->batchStatuses(),
             'pid' => $pid,
             'endpoint' => defined('FILENAME_ZENX_ADHESIVE_EXPIRY')
                 ? html_entity_decode(zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY), ENT_QUOTES, 'UTF-8')
@@ -155,8 +156,9 @@ class zcObserverZenxAdhesiveExpiry extends base
   }
   function rowHtml(b){
     var expiry=b&&b.expiry_date?String(b.expiry_date).slice(0,7):'';
-    var status=b?b.status:'active';
-    var opts=['active','used','discarded'].map(function(s){
+    var statuses=(cfg.statuses&&cfg.statuses.length)?cfg.statuses:['active','used','discarded'];
+    var status=b?b.status:statuses[0];
+    var opts=statuses.map(function(s){
       return '<option value="'+s+'"'+(status===s?' selected':'')+'>'
         +s.charAt(0).toUpperCase()+s.slice(1)+'</option>';}).join('');
     return '<div class="zx-exp-row" data-id="'+(b?b.id:0)+'">'
@@ -218,7 +220,8 @@ JS;
 
     /** Store settings for the banner (defaults when unset/unreadable). */
     private function bannerSettings() {
-        $out = ['alert_banner_enabled' => '1', 'alert_snooze_days' => '5,10,15,20,25', 'alert_days' => '60'];
+        $out = ['alert_banner_enabled' => '1', 'alert_snooze_days' => '5,10,15,20,25', 'alert_days' => '60',
+            'batch_statuses' => 'active,used,discarded'];
         global $db;
         try {
             $r = $db->Execute("SELECT setting_key, setting_value FROM "
@@ -230,6 +233,21 @@ JS;
         } catch (Throwable $e) {
         }
         return $out;
+    }
+    /** Batch statuses setting: comma list, first is the live status. */
+    private function batchStatuses($bs = null) {
+        if ($bs === null) $bs = $this->bannerSettings();
+        $out = [];
+        foreach (explode(',', (string)($bs['batch_statuses'] ?? '')) as $part) {
+            $part = strtolower(trim($part));
+            if ($part !== '' && preg_match('/^[a-z0-9_-]{1,20}$/', $part)
+                && !in_array($part, $out, true)) $out[] = $part;
+        }
+        return $out !== [] ? $out : ['active', 'used', 'discarded'];
+    }
+    private function activeStatus($bs = null) {
+        $statuses = $this->batchStatuses($bs);
+        return $statuses[0];
     }
     /** Custom Remind-me-in day choices: positive whole days, max 365,
      *  de-duplicated, sorted, at most 10; invalid falls back to defaults. */

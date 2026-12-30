@@ -55,8 +55,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'alert_banner_enabled' => !empty($_POST['alert_banner_enabled']) ? '1' : '0',
             'alert_snooze_days' => (string)($_POST['alert_snooze_days'] ?? ''),
             'alert_days' => (string)($_POST['alert_days'] ?? '60'),
+            'unknown_candidate_keywords' => (string)($_POST['unknown_candidate_keywords'] ?? ''),
+            'unknown_candidate_limit' => (string)($_POST['unknown_candidate_limit'] ?? '200'),
+            'product_search_limit' => (string)($_POST['product_search_limit'] ?? '20'),
+            'batch_statuses' => (string)($_POST['batch_statuses'] ?? ''),
+            'unknown_list_hint' => (string)($_POST['unknown_list_hint'] ?? ''),
+            'review_hint' => (string)($_POST['review_hint'] ?? ''),
         ]);
-        $messageStack->add_session('Expiry Tracker banner settings saved.', 'success');
+        $messageStack->add_session('Expiry Tracker settings saved.', 'success');
         zen_redirect(zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY));
     }
     if ($action === 'product_state' || $action === 'toggle') {
@@ -112,7 +118,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'note' => substr(trim((string)($_POST['note'] ?? '')), 0, 255),
                 'received_date' => $received === '' ? null : $received,
                 'purchased_date' => $purchased === '' ? null : $purchased,
-                'status' => (string)($_POST['status'] ?? 'active'),
+                'status' => (string)($_POST['status'] ?? ZenxAdhesiveExpiryManager::activeStatus()),
             ], zenx_ae_admin());
             $messageStack->add_session('Batch #' . $id . ' saved.', 'success');
             if ($zenxAeAjax) zenx_ae_json(zenx_ae_product_state($pid));
@@ -121,16 +127,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     zen_redirect(zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY));
 }
 
-$statusRaw = (string)($_GET['status'] ?? 'active');
-$status = in_array($statusRaw, ['active','used','discarded','all'], true) ? $statusRaw : 'active';
-$q = trim((string)($_GET['q'] ?? ''));
-$counts = ZenxAdhesiveExpiryManager::counts();
 $aeSettings = ZenxAdhesiveExpiryManager::settings();
 $aeDefaults = ZenxAdhesiveExpiryManager::defaults();
+$batchStatuses = ZenxAdhesiveExpiryManager::batchStatuses();
+$activeStatus = $batchStatuses[0];
+$alertDays = ZenxAdhesiveExpiryManager::alertDays();
+$statusRaw = (string)($_GET['status'] ?? $activeStatus);
+$status = in_array($statusRaw, array_merge($batchStatuses, ['all']), true) ? $statusRaw : $activeStatus;
+$q = trim((string)($_GET['q'] ?? ''));
+$counts = ZenxAdhesiveExpiryManager::counts();
 $batches = ZenxAdhesiveExpiryManager::batches($status, $q);
 $unknown = ZenxAdhesiveExpiryManager::unknownCandidates();
 $today = date('Y-m-d');
-$due60 = date('Y-m-d', strtotime('+60 days'));
+$dueSoon = date('Y-m-d', strtotime('+' . $alertDays . ' days'));
 
 $edit = null;
 if (!empty($_GET['edit'])) $edit = ZenxAdhesiveExpiryManager::get((int)$_GET['edit']);
@@ -183,17 +192,17 @@ body.zenx-admin-skin.zenx-dark .zenx-ae-due60{background:#4a3a17!important;color
 <div class="container-fluid">
 <h1>zenX Expiry Tracker</h1>
 <p>Batch-level use-by dates for anything that expires — adhesives, caulk, grout, cleaners, food, medicine, paint, chemicals and more.
-Expired batches are red, due within 60 days are amber, soonest expiry first.
+Expired batches are red, due within <?php echo $alertDays; ?> days are amber, soonest expiry first.
 A batch is only part of a product's stock &mdash; the rest may have a different date.</p>
 <details class="zxmg-help"><summary>How It Works</summary><div>
 <p>Add a batch: search the product by model or name, click it, enter the batch quantity and the use-by date off the package (a month like 2025-07 means use by the end of that month), the date you purchased it if you know it, then <strong>Add batch</strong>. One product can have several batches with different dates.</p>
-<p>The list is soonest-expiry first: <span class="zxmg-badge bad">Expired</span> <span class="zxmg-badge warn">Due within 60 days</span> <span class="zxmg-badge good">Active</span> <span class="zxmg-badge muted">Used / Discarded</span>. When a batch is sold through, edit it to Used (or Discarded if thrown out); delete is only for mistakes. You can also edit batches right on the product: Catalog &gt; Categories/Products &gt; edit a product &gt; Inventory &amp; IDs &gt; <strong>Enable expiry tracker for this product</strong>. Same records, either screen. Work the &ldquo;In stock, date unknown&rdquo; list as you check packages, and check this page monthly &mdash; expired count first.</p>
+<p>The list is soonest-expiry first: <span class="zxmg-badge bad">Expired</span> <span class="zxmg-badge warn">Due within <?php echo $alertDays; ?> days</span> <span class="zxmg-badge good"><?php echo zenx_ae_e(ucfirst($activeStatus)); ?></span><?php $otherStatuses = array_slice($batchStatuses, 1); if ($otherStatuses) { ?> <span class="zxmg-badge muted"><?php echo zenx_ae_e(implode(' / ', array_map('ucfirst', $otherStatuses))); ?></span><?php } ?>. When a batch is sold through, edit it to a finished status (for example Used, or Discarded if thrown out); delete is only for mistakes. You can also edit batches right on the product: Catalog &gt; Categories/Products &gt; edit a product &gt; Inventory &amp; IDs &gt; <strong>Enable expiry tracker for this product</strong>. Same records, either screen. Work the &ldquo;In stock, date unknown&rdquo; list as you check packages, and <?php echo zenx_ae_e($aeSettings['review_hint'] ?? $aeDefaults['review_hint']); ?> &mdash; expired count first.</p>
 </div></details>
 
 <div class="zenx-ae-cards">
   <div class="zenx-ae-card"><b><?php echo $counts['expired']; ?></b>Expired batches</div>
-  <div class="zenx-ae-card"><b><?php echo $counts['due60']; ?></b>Due within 60 days</div>
-  <div class="zenx-ae-card"><b><?php echo $counts['active']; ?></b>Active batches</div>
+  <div class="zenx-ae-card"><b><?php echo $counts['due_soon']; ?></b>Due within <?php echo $alertDays; ?> days</div>
+  <div class="zenx-ae-card"><b><?php echo $counts['active']; ?></b><?php echo zenx_ae_e(ucfirst($activeStatus)); ?> batches</div>
   <div class="zenx-ae-card"><b><?php echo count($unknown); ?></b>In-stock, date unknown</div>
 </div>
 
@@ -201,7 +210,7 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
   <input type="hidden" name="cmd" value="<?php echo FILENAME_ZENX_ADHESIVE_EXPIRY; ?>">
   <label>Show
     <select name="status" class="form-control">
-      <?php foreach (['active','used','discarded','all'] as $s) { ?>
+      <?php foreach (array_merge($batchStatuses, ['all']) as $s) { ?>
       <option value="<?php echo $s; ?>"<?php echo $status === $s ? ' selected' : ''; ?>><?php echo ucfirst($s); ?></option>
       <?php } ?>
     </select></label>
@@ -220,15 +229,15 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
 <?php } ?>
 <?php foreach ($batches as $b) {
     $cls = '';
-    if ($b['status'] === 'active' && $b['expiry_date']) {
+    if ($b['status'] === $activeStatus && $b['expiry_date']) {
         if ($b['expiry_date'] < $today) $cls = 'zenx-ae-expired';
-        elseif ($b['expiry_date'] <= $due60) $cls = 'zenx-ae-due60';
+        elseif ($b['expiry_date'] <= $dueSoon) $cls = 'zenx-ae-due60';
     }
     $over = (int)$b['active_batch_total'] > (int)$b['products_quantity'];
 ?>
 <tr class="<?php echo $cls; ?>">
   <td><?php echo zenx_ae_e($b['expiry_label'] !== '' ? $b['expiry_label'] : ($b['expiry_date'] ?? 'unknown')); ?>
-      <?php if ($cls === 'zenx-ae-expired') echo ' <span class="zxmg-badge bad">EXPIRED</span>'; elseif ($cls === 'zenx-ae-due60') echo ' <span class="zxmg-badge warn">Due within 60 days</span>'; ?></td>
+      <?php if ($cls === 'zenx-ae-expired') echo ' <span class="zxmg-badge bad">EXPIRED</span>'; elseif ($cls === 'zenx-ae-due60') echo ' <span class="zxmg-badge warn">Due within ' . $alertDays . ' days</span>'; ?></td>
   <td><strong><?php echo zenx_ae_e($b['products_name']); ?></strong><br>
       <small><?php echo zenx_ae_e($b['products_model']); ?></small></td>
   <td><?php echo (int)$b['batch_qty']; ?></td>
@@ -238,7 +247,7 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
   <td><?php echo zenx_ae_e($b['note']); ?></td>
   <td><?php echo zenx_ae_e($b['purchased_date'] ?? ''); ?></td>
   <td><?php echo zenx_ae_e($b['received_date'] ?? ''); ?></td>
-  <td><span class="zxmg-badge <?php echo $b['status'] === 'active' ? 'good' : 'muted'; ?>"><?php echo zenx_ae_e(ucfirst((string)$b['status'])); ?></span></td>
+  <td><span class="zxmg-badge <?php echo $b['status'] === $activeStatus ? 'good' : 'muted'; ?>"><?php echo zenx_ae_e(ucfirst((string)$b['status'])); ?></span></td>
   <td><small><?php echo zenx_ae_e($b['updated_by']); ?><br><?php echo zenx_ae_e($b['updated_at'] ?? ''); ?></small></td>
   <td style="white-space:nowrap">
     <a class="btn btn-xs btn-default" href="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY, 'edit=' . (int)$b['id']); ?>">Edit</a>
@@ -302,8 +311,8 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
              value="<?php echo $edit ? zenx_ae_e($edit['received_date'] ?? '') : ''; ?>"></div>
     <div class="col-sm-2 form-group"><label>Status</label>
       <select name="status" class="form-control">
-        <?php foreach (['active','used','discarded'] as $s) { ?>
-        <option value="<?php echo $s; ?>"<?php echo ($edit && $edit['status'] === $s) ? ' selected' : ''; ?>><?php echo ucfirst($s); ?></option>
+        <?php foreach ($batchStatuses as $s) { ?>
+        <option value="<?php echo zenx_ae_e($s); ?>"<?php echo (($edit ? $edit['status'] : $activeStatus) === $s) ? ' selected' : ''; ?>><?php echo zenx_ae_e(ucfirst($s)); ?></option>
         <?php } ?>
       </select></div>
   </div>
@@ -317,7 +326,7 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
   <?php } ?>
 </form>
 
-<h2 style="margin-top:28px">Banner settings</h2>
+<h2 style="margin-top:28px">Settings</h2>
 <form method="post" action="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY); ?>">
   <?php echo zenx_ae_token(); ?>
   <input type="hidden" name="zenx_ae_action" value="save_settings">
@@ -334,14 +343,39 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
     <div class="col-sm-3 form-group"><label>Due-soon window (days)</label>
       <input type="number" name="alert_days" min="1" max="365" class="form-control"
              value="<?php echo zenx_ae_e($aeSettings['alert_days'] ?? $aeDefaults['alert_days']); ?>">
-      <small>Banner warns this many days before expiry. Default: <?php echo zenx_ae_e($aeDefaults['alert_days']); ?></small></div>
+      <small>Banner, counts and this page warn this many days before expiry. Default: <?php echo zenx_ae_e($aeDefaults['alert_days']); ?></small></div>
   </div>
-  <button type="submit" class="btn btn-primary">Save banner settings</button>
+  <div class="form-group"><label>Unknown-date candidate keywords</label>
+    <textarea name="unknown_candidate_keywords" class="form-control" rows="3"><?php echo zenx_ae_e($aeSettings['unknown_candidate_keywords'] ?? $aeDefaults['unknown_candidate_keywords']); ?></textarea>
+    <small>Comma list matched on product and category names for the &ldquo;In stock, date unknown&rdquo; list. Blank = no candidate list. Default: <?php echo zenx_ae_e($aeDefaults['unknown_candidate_keywords']); ?></small></div>
+  <div class="row">
+    <div class="col-sm-3 form-group"><label>Unknown-date list limit</label>
+      <input type="number" name="unknown_candidate_limit" min="1" max="1000" class="form-control"
+             value="<?php echo zenx_ae_e($aeSettings['unknown_candidate_limit'] ?? $aeDefaults['unknown_candidate_limit']); ?>">
+      <small>Most candidates shown. Default: <?php echo zenx_ae_e($aeDefaults['unknown_candidate_limit']); ?></small></div>
+    <div class="col-sm-3 form-group"><label>Product search limit</label>
+      <input type="number" name="product_search_limit" min="1" max="100" class="form-control"
+             value="<?php echo zenx_ae_e($aeSettings['product_search_limit'] ?? $aeDefaults['product_search_limit']); ?>">
+      <small>Most search results shown. Default: <?php echo zenx_ae_e($aeDefaults['product_search_limit']); ?></small></div>
+    <div class="col-sm-6 form-group"><label>Batch statuses</label>
+      <input type="text" name="batch_statuses" class="form-control"
+             value="<?php echo zenx_ae_e($aeSettings['batch_statuses'] ?? $aeDefaults['batch_statuses']); ?>">
+      <small>Comma list; the first is the live/default status used by counts and the banner. Renaming a status does not rename existing batches. Default: <?php echo zenx_ae_e($aeDefaults['batch_statuses']); ?></small></div>
+  </div>
+  <div class="form-group"><label>Unknown-date list hint</label>
+    <input type="text" name="unknown_list_hint" class="form-control"
+           value="<?php echo zenx_ae_e($aeSettings['unknown_list_hint'] ?? $aeDefaults['unknown_list_hint']); ?>">
+    <small>Shown above the &ldquo;In stock, date unknown&rdquo; list. Default: <?php echo zenx_ae_e($aeDefaults['unknown_list_hint']); ?></small></div>
+  <div class="form-group"><label>Review hint</label>
+    <input type="text" name="review_hint" class="form-control"
+           value="<?php echo zenx_ae_e($aeSettings['review_hint'] ?? $aeDefaults['review_hint']); ?>">
+    <small>Finishes &ldquo;Work the list as you check packages, and &hellip;&rdquo; in How It Works. Default: <?php echo zenx_ae_e($aeDefaults['review_hint']); ?></small></div>
+  <button type="submit" class="btn btn-primary">Save settings</button>
 </form>
 
 <h2 style="margin-top:28px">In stock, date unknown (<?php echo count($unknown); ?>)</h2>
-<p>Expiry-sensitive products with stock on hand and no active batch record.
-Check the date on the can/tube and click to record it. Nothing here is assumed expired.</p>
+<p>Expiry-sensitive products with stock on hand and no <?php echo zenx_ae_e($activeStatus); ?> batch record.
+<?php echo zenx_ae_e($aeSettings['unknown_list_hint'] ?? $aeDefaults['unknown_list_hint']); ?></p>
 <table class="table table-bordered table-striped">
 <thead><tr><th>Product</th><th>Model</th><th>Stock qty</th><th></th></tr></thead>
 <tbody>
