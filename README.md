@@ -4,8 +4,8 @@ Batch-level expiry/use-by tracking for any product that expires — adhesives, c
 in Zen Cart 2.2.x. Encapsulated plugin, no core edits.
 
 - Catalog > zenX Expiry Tracker admin page (Superuser profile by default)
-- Batches: product, quantity, use-by month/date, location, note, received
-  date, status (active/used/discarded), created/updated by + time
+- Batches: product, quantity, use-by month/date, location, note, purchased-on date,
+  received date, status (active/used/discarded), created/updated by + time
 - Soonest expiry first; expired red, due within 60 days amber
 - Counts: expired, due within 60 days, active batches, date-unknown
 - Unknown-date section lists in-stock expiry-sensitive products with no batch
@@ -16,7 +16,7 @@ GPL-2.0-or-later. See INSTRUCTIONS.md.
 
 ## Upgrading from v1.0.1 or earlier (plugin renamed in v1.0.2)
 
-Copy the `ZenxAdhesiveExpiry` folder into `zc_plugins/`, then install **zenX Expiry Tracker** v1.0.3 from Admin > Plugins > Plugin Manager. Do not uninstall the old plugin first. The installer migrates the old registration, admin page and profile grants; configuration keys, settings and data are unchanged. Once v1.0.3 shows installed and enabled, delete the old plugin folder from `zc_plugins/`.
+Copy the `ZenxAdhesiveExpiry` folder into `zc_plugins/`, then install **zenX Expiry Tracker** v1.0.12 from Admin > Plugins > Plugin Manager. Do not uninstall the old plugin first. The installer migrates the old registration, admin page and profile grants; configuration keys, settings and data are unchanged. Once v1.0.12 shows installed and enabled, delete the old plugin folder from `zc_plugins/`.
 
 ## v1.0.4 (2026-12-21)
 
@@ -31,3 +31,26 @@ Edit any product > Inventory & IDs > **Enable expiry tracker for this product**.
 ## v1.0.7 (2026-12-30)
 
 - Direct-access guards: opening a plugin PHP file by its web address now shows "Illegal Access" instead of a server error.
+
+
+## v1.0.12 (2026-12-30)
+
+Banner settings on the tracker page: **Show banner** on/off (off = don't show the banner at all; batches unchanged), your own **Remind-me-in day choices** (comma list, 1-365 days, up to 10; default 5,10,15,20,25), and the due-soon window in days (default 60). Defaults are shown beside each field.
+
+## v1.0.11 (2026-12-30)
+
+Snooze timer on the alert banner: **Remind me in 5 / 10 / 15 / 20 / 25 days** hides the shown alert(s) for your admin account until that date, then it returns. Other alerts still show. The **× Remind me next time** button still hides it for that page view only. Snoozing changes nothing underneath.
+
+## v1.0.10 (2026-12-30)
+
+- **Purchased on** date on every batch — the date the shop bought it, kept
+  separate from the received date. It shows in the tracker list and can be
+  entered or changed on Catalog > zenX Expiry Tracker and on the product
+  edit page. The new column is added automatically; existing batches keep
+  their dates and simply start with Purchased blank.
+
+## Admin alert banner (v1.0.9, settings v1.0.12)
+
+When any active batch is expired or due within the alert window (60 days by default), every admin page shows an inline banner at the top: red for expired, amber for due soon, naming the soonest batch and linking to Catalog > zenX Expiry Tracker. Admin only — customers never see it. Banner on/off, Remind-me-in day choices and the due-soon window are settings on the tracker page (Banner settings). The legacy constants `ZENX_EXPIRY_ALERT_DAYS` / `ZENX_EXPIRY_ALERT_BANNER`, if defined, still override.
+
+The banner has an **× Remind me next time** button: it hides the banner for that page view only so it never covers your work. It comes back on your next admin visit until the batches are dealt with — dismissing it does not clear anything.

@@ -22,6 +22,7 @@ class ZenxAdhesiveExpiryManager
             location VARCHAR(120) NOT NULL DEFAULT '',
             note VARCHAR(255) NOT NULL DEFAULT '',
             received_date DATE NULL,
+            purchased_date DATE NULL,
             status VARCHAR(20) NOT NULL DEFAULT 'active',
             created_by VARCHAR(80) NOT NULL DEFAULT '',
             updated_by VARCHAR(80) NOT NULL DEFAULT '',
@@ -31,6 +32,23 @@ class ZenxAdhesiveExpiryManager
             KEY idx_products (products_id),
             KEY idx_status_expiry (status, expiry_date)
         ) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4");
+        // v1.0.8: purchased-on date (when the shop bought the batch),
+        // separate from received_date. Add the column to existing tables.
+        $rs = $db->Execute("SHOW COLUMNS FROM " . self::table() . " LIKE 'purchased_date'");
+        if ($rs->EOF) {
+            $db->Execute("ALTER TABLE " . self::table()
+                . " ADD purchased_date DATE NULL AFTER received_date");
+        }
+        $db->Execute("CREATE TABLE IF NOT EXISTS " . self::settingsTable() . " (
+            setting_key VARCHAR(64) NOT NULL,
+            setting_value VARCHAR(255) NOT NULL DEFAULT '',
+            PRIMARY KEY (setting_key)
+        ) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4");
+        foreach (self::defaults() as $k => $v) {
+            $db->Execute("INSERT IGNORE INTO " . self::settingsTable()
+                . " (setting_key, setting_value) VALUES ('" . zen_db_input($k) . "', '"
+                . zen_db_input($v) . "')");
+        }
         $db->Execute("CREATE TABLE IF NOT EXISTS " . self::productsTable() . " (
             products_id INT UNSIGNED NOT NULL,
             enabled TINYINT NOT NULL DEFAULT 0,
@@ -44,6 +62,77 @@ class ZenxAdhesiveExpiryManager
     {
         return DB_PREFIX . 'zenx_adhesive_expiry_products';
     }
+
+    public static function settingsTable()
+    {
+        return DB_PREFIX . 'zenx_adhesive_expiry_settings';
+    }
+
+    public static function defaults()
+    {
+        return [
+            'alert_banner_enabled' => '1',    // expired/due-soon banner in admin
+            'alert_snooze_days' => '5,10,15,20,25', // Remind-me-in choices (days)
+            'alert_days' => '60',             // due-soon window for the banner
+        ];
+    }
+
+    public static function settings()
+    {
+        global $db;
+        $out = self::defaults();
+        try {
+            self::ensureSchema();
+            $r = $db->Execute("SELECT setting_key, setting_value FROM " . self::settingsTable());
+            while (!$r->EOF) {
+                $out[(string)$r->fields['setting_key']] = (string)$r->fields['setting_value'];
+                $r->MoveNext();
+            }
+        } catch (Throwable $e) {
+        }
+        return $out;
+    }
+
+    public static function saveSettings(array $values)
+    {
+        global $db;
+        self::ensureSchema();
+        foreach (self::defaults() as $k => $def) {
+            if (!array_key_exists($k, $values)) continue;
+            $v = trim((string)$values[$k]);
+            if ($k === 'alert_banner_enabled') $v = ($v === '1') ? '1' : '0';
+            if ($k === 'alert_snooze_days') $v = implode(',', self::snoozeDayChoices($v));
+            if ($k === 'alert_days') $v = (string)max(1, min(365, (int)$v));
+            $db->Execute("INSERT INTO " . self::settingsTable()
+                . " (setting_key, setting_value) VALUES ('" . zen_db_input($k) . "', '"
+                . zen_db_input($v) . "') ON DUPLICATE KEY UPDATE setting_value = '"
+                . zen_db_input($v) . "'");
+        }
+    }
+
+    /** Parse a comma list of snooze day choices: positive whole days,
+     *  capped at 365, de-duplicated, sorted, at most 10 choices.
+     *  Empty/invalid input falls back to the default 5,10,15,20,25. */
+    public static function snoozeDayChoices($raw = null)
+    {
+        if ($raw === null) {
+            $s = self::settings();
+            $raw = (string)($s['alert_snooze_days'] ?? '');
+        }
+        $days = [];
+        foreach (explode(',', (string)$raw) as $part) {
+            $part = trim($part);
+            if ($part === '' || !ctype_digit($part)) continue;
+            $d = (int)$part;
+            if ($d >= 1 && $d <= 365) $days[$d] = $d;
+        }
+        $days = array_values($days);
+        sort($days);
+        $days = array_slice($days, 0, 10);
+        return $days !== [] ? $days : [5, 10, 15, 20, 25];
+    }
+
+
 
     /** Per-product opt-in (v1.0.6). No row yet = on only when batches exist. */
     public static function isEnabled($pid)
@@ -220,7 +309,8 @@ class ZenxAdhesiveExpiryManager
             'expiry_label' => (string)$data['expiry_label'],
             'location' => (string)$data['location'],
             'note' => (string)$data['note'],
-            'received_date' => $data['received_date'],
+            'received_date' => $data['received_date'] ?? null,
+            'purchased_date' => $data['purchased_date'] ?? null,
             'status' => in_array($data['status'] ?? 'active', ['active','used','discarded'], true) ? $data['status'] : 'active',
             'updated_by' => (string)$admin,
         ];
