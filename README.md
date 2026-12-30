@@ -26,3 +26,8 @@ admin layout cleanup — How It Works help, status badges, dark-mode readable ca
 ## Product edit page (v1.0.6)
 
 Edit any product > Inventory & IDs > **Enable expiry tracker for this product**. Off: no expiry fields and the product is left out of the tracker. On: list, add, edit and delete that product's batches in place — the same records as Catalog > zenX Expiry Tracker, synced both ways. Turning it off keeps existing batches but hides them from the tracker.
+
+
+## v1.0.7 (2026-12-30)
+
+- Direct-access guards: opening a plugin PHP file by its web address now shows "Illegal Access" instead of a server error.

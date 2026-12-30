@@ -1,4 +1,5 @@
 <?php
+if (!defined('IS_ADMIN_FLAG') && PHP_SAPI !== 'cli') { die('Illegal Access'); }
 /**
  * zenX Expiry Tracker on the product edit page (v1.0.6): an
  * "Enable expiry tracker for this product" toggle in Inventory & IDs.
