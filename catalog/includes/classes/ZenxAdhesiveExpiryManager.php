@@ -167,6 +167,18 @@ class ZenxAdhesiveExpiryManager
         return DB_PREFIX . 'zenx_adhesive_expiry_settings';
     }
 
+    public static function snoozeTable()
+    {
+        return DB_PREFIX . 'zenx_expiry_alert_snoozes';
+    }
+
+    /** Words the plugin itself uses for list views; they cannot be
+     *  batch status names (two tabs would open the same list). */
+    public static function reservedStatuses()
+    {
+        return ['expired', 'due_soon', 'archived', 'all'];
+    }
+
     public static function defaults()
     {
         return [
@@ -200,36 +212,174 @@ class ZenxAdhesiveExpiryManager
         return $out;
     }
 
-    public static function saveSettings(array $values)
+    /**
+     * Save settings, validating each field. Nothing is silently
+     * dropped, clamped or cut: a field that does not validate keeps
+     * its old value and is named in 'errors'; the other fields still
+     * save. $options['move_renamed_status'] allows renaming the first
+     * (live) status to also move the batches that still carry the old
+     * name; without it such a rename is refused while batches use the
+     * old name, so expiry warnings cannot switch off unnoticed.
+     * Returns ['errors' => [...], 'notices' => [...]].
+     */
+    public static function saveSettings(array $values, array $options = [])
     {
         global $db;
         self::ensureSchema();
+        $errors = [];
+        $notices = [];
+        $toSave = [];
+        $current = self::settings();
+        $ranges = [
+            'alert_days' => [1, 365, 'Due-soon window'],
+            'earliest_year' => [1900, 9999, 'Earliest year'],
+            'latest_year' => [1900, 9999, 'Latest year'],
+            'list_per_page' => [5, 200, 'List rows per page'],
+            'product_search_limit' => [1, 100, 'Product search limit'],
+        ];
+        $moveFrom = null;
+        $moveTo = null;
         foreach (self::defaults() as $k => $def) {
             if (!array_key_exists($k, $values)) continue;
-            $v = trim((string)$values[$k]);
-            if ($k === 'alert_banner_enabled') $v = ($v === '1') ? '1' : '0';
-            if ($k === 'alert_snooze_days') $v = implode(',', self::snoozeDayChoices($v));
-            if ($k === 'alert_days') $v = (string)max(1, min(365, (int)$v));
-            if ($k === 'earliest_year') $v = (string)max(1900, min(9999, (int)$v));
-            if ($k === 'latest_year') $v = (string)max(1900, min(9999, (int)$v));
-            if ($k === 'list_per_page') $v = (string)max(5, min(200, (int)$v));
-            if ($k === 'product_search_limit') $v = (string)max(1, min(100, (int)$v));
-            if ($k === 'batch_statuses') $v = implode(',', self::batchStatuses($v));
-            if ($k === 'unknown_candidate_keywords') {
-                $v = mb_substr(implode(',', self::unknownKeywords($v)), 0, 1000, 'UTF-8');
+            $raw = $values[$k];
+            if (!is_string($raw) && !is_int($raw)) {
+                $errors[] = 'A setting was sent in an unexpected form and was not changed.';
+                continue;
             }
-            if ($k === 'batch_statuses') {
-                $v = mb_substr($v, 0, 1000, 'UTF-8');
+            $v = trim((string)$raw);
+            if (!mb_check_encoding($v, 'UTF-8')) {
+                $errors[] = 'A setting contained characters that could not be read and was not changed.';
+                continue;
             }
-            if ($k === 'unknown_list_hint' || $k === 'review_hint') {
-                $v = mb_substr($v, 0, 500, 'UTF-8');
+            if ($k === 'alert_banner_enabled') {
+                if ($v !== '0' && $v !== '1') {
+                    $errors[] = 'Show banner must be on or off; it was not changed.';
+                    continue;
+                }
+            } elseif ($k === 'alert_snooze_days') {
+                $days = [];
+                $bad = false;
+                foreach (explode(',', $v) as $part) {
+                    $part = trim($part);
+                    if ($part === '') continue;
+                    if (!ctype_digit($part) || (int)$part < 1 || (int)$part > 365) { $bad = true; break; }
+                    $days[(int)$part] = (int)$part;
+                }
+                if ($bad || $days === [] || count($days) > 10) {
+                    $errors[] = 'Remind-me-in day choices must be up to 10 whole numbers of days,'
+                        . ' each 1 to 365 (for example 5,10,15). They were not changed.';
+                    continue;
+                }
+                $days = array_values($days);
+                sort($days);
+                $v = implode(',', $days);
+            } elseif (isset($ranges[$k])) {
+                [$lo, $hi, $label] = $ranges[$k];
+                if (!preg_match('/^\d+$/', $v) || (int)$v < $lo || (int)$v > $hi) {
+                    $errors[] = $label . ' must be a whole number from ' . $lo . ' to ' . $hi
+                        . '; it was not changed.';
+                    continue;
+                }
+                $v = (string)(int)$v;
+            } elseif ($k === 'batch_statuses') {
+                $list = [];
+                $bad = [];
+                foreach (explode(',', $v) as $part) {
+                    $part = strtolower(trim($part));
+                    if ($part === '') continue;
+                    if (!preg_match('/^[a-z0-9_-]{1,20}$/', $part)
+                        || in_array($part, self::reservedStatuses(), true)
+                        || in_array($part, $list, true)) {
+                        $bad[] = $part;
+                    } else {
+                        $list[] = $part;
+                    }
+                }
+                if ($bad !== [] || $list === [] || count($list) > 20) {
+                    $errors[] = 'Batch statuses were not changed. Each status must be one word of'
+                        . ' letters, numbers, - or _ (20 characters at most, up to 20 statuses,'
+                        . ' no repeats), and expired, due_soon, archived and all are reserved'
+                        . ' for the plugin\'s own lists.'
+                        . ($bad !== [] ? ' Not accepted: ' . implode(', ', array_slice($bad, 0, 5)) . '.' : '');
+                    continue;
+                }
+                $oldList = self::batchStatuses();
+                if ($list[0] !== $oldList[0]) {
+                    $rs = $db->Execute("SELECT COUNT(*) AS c FROM " . self::table()
+                        . " WHERE status = '" . zen_db_input($oldList[0]) . "'");
+                    $n = (int)$rs->fields['c'];
+                    if ($n > 0 && empty($options['move_renamed_status'])) {
+                        $errors[] = 'Batch statuses were not changed: ' . $n . ' batch(es) still'
+                            . ' have the live status "' . $oldList[0] . '". Renaming it to "'
+                            . $list[0] . '" without moving them would turn off their expiry'
+                            . ' warnings. Tick "Move existing batches" below and save again,'
+                            . ' or keep "' . $oldList[0] . '" first.';
+                        continue;
+                    }
+                    if ($n > 0) { $moveFrom = $oldList[0]; $moveTo = $list[0]; }
+                }
+                foreach ($oldList as $oldStatus) {
+                    if ($oldStatus === $moveFrom || in_array($oldStatus, $list, true)) continue;
+                    $rs = $db->Execute("SELECT COUNT(*) AS c FROM " . self::table()
+                        . " WHERE status = '" . zen_db_input($oldStatus) . "'");
+                    $n = (int)$rs->fields['c'];
+                    if ($n > 0) {
+                        $notices[] = $n . ' batch(es) still have status "' . $oldStatus
+                            . '", which is no longer in the list. They stay under Archived'
+                            . ' and can still be edited; editing one does not change its status'
+                            . ' unless you pick a new one.';
+                    }
+                }
+                $v = implode(',', $list);
+            } elseif ($k === 'unknown_candidate_keywords') {
+                $list = [];
+                $bad = false;
+                foreach (explode(',', $v) as $part) {
+                    $part = trim($part);
+                    if ($part === '') continue;
+                    if (mb_strlen($part, 'UTF-8') > 60) { $bad = true; break; }
+                    if (!in_array($part, $list, true)) $list[] = $part;
+                }
+                $joined = implode(',', $list);
+                if ($bad || count($list) > 50 || mb_strlen($joined, 'UTF-8') > 1000) {
+                    $errors[] = 'Unknown-date candidate keywords were not changed: keep to at'
+                        . ' most 50 keywords, each 60 characters at most, 1,000 characters in'
+                        . ' total. Nothing was cut off.';
+                    continue;
+                }
+                $v = $joined;
+            } elseif ($k === 'unknown_list_hint' || $k === 'review_hint') {
+                if (mb_strlen($v, 'UTF-8') > 500) {
+                    $errors[] = 'A hint was longer than 500 characters and was not changed.';
+                    continue;
+                }
                 if ($v === '') $v = $def;
             }
+            $toSave[$k] = $v;
+        }
+        // Earliest/latest years must stay the right way round.
+        $earliest = (int)($toSave['earliest_year'] ?? $current['earliest_year'] ?? 2000);
+        $latest = (int)($toSave['latest_year'] ?? $current['latest_year'] ?? 2100);
+        if ($earliest > $latest) {
+            unset($toSave['earliest_year'], $toSave['latest_year']);
+            $errors[] = 'Earliest year must not be after Latest year; neither was changed.';
+        }
+        foreach ($toSave as $k => $v) {
             $db->Execute("INSERT INTO " . self::settingsTable()
                 . " (setting_key, setting_value) VALUES ('" . zen_db_input($k) . "', '"
                 . zen_db_input($v) . "') ON DUPLICATE KEY UPDATE setting_value = '"
                 . zen_db_input($v) . "'");
         }
+        if ($moveFrom !== null && isset($toSave['batch_statuses'])) {
+            $rs = $db->Execute("SELECT COUNT(*) AS c FROM " . self::table()
+                . " WHERE status = '" . zen_db_input($moveFrom) . "'");
+            $n = (int)$rs->fields['c'];
+            $db->Execute("UPDATE " . self::table() . " SET status = '" . zen_db_input($moveTo)
+                . "' WHERE status = '" . zen_db_input($moveFrom) . "'");
+            $notices[] = 'Moved ' . $n . ' batch(es) from live status "' . $moveFrom
+                . '" to "' . $moveTo . '", so their expiry warnings stay on.';
+        }
+        return ['errors' => $errors, 'notices' => $notices];
     }
 
     /** Parse a comma list of snooze day choices: positive whole days,
@@ -267,6 +417,7 @@ class ZenxAdhesiveExpiryManager
         foreach (explode(',', (string)$raw) as $part) {
             $part = strtolower(trim($part));
             if ($part !== '' && preg_match('/^[a-z0-9_-]{1,20}$/', $part)
+                && !in_array($part, self::reservedStatuses(), true)
                 && !in_array($part, $out, true)) {
                 $out[] = $part;
             }
@@ -294,7 +445,7 @@ class ZenxAdhesiveExpiryManager
             $part = trim($part);
             if ($part !== '' && !in_array($part, $out, true)) $out[] = mb_substr($part, 0, 60, 'UTF-8');
         }
-        return $out;
+        return array_slice($out, 0, 50);
     }
 
     /** Due-soon window in days (alert_days setting). */
@@ -385,7 +536,7 @@ class ZenxAdhesiveExpiryManager
         $raw = trim((string)$raw);
         if (preg_match('/^(\d{4})-(\d{2})$/', $raw, $m)) {
             $y = (int)$m[1]; $mo = (int)$m[2];
-            if ($mo < 1 || $mo > 12) return null;
+            if ($y < 1 || $mo < 1 || $mo > 12) return null;
             $last = (int)date('t', mktime(0, 0, 0, $mo, 1, $y));
             return [sprintf('%04d-%02d-%02d', $y, $mo, $last), sprintf('%02d/%04d', $mo, $y)];
         }
@@ -405,6 +556,12 @@ class ZenxAdhesiveExpiryManager
      * 'expired' / 'due_soon' (active batches by date), or 'all'.
      * $opts: from/to expiry-date range (YYYY-MM-DD).
      */
+    /** Quoted LIKE pattern with %, _ and \ treated as plain text. */
+    private static function likePattern($text)
+    {
+        return "'%" . zen_db_input(str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], (string)$text)) . "%'";
+    }
+
     private static function batchWhere($status, $q, array $opts)
     {
         $active = zen_db_input(self::activeStatus());
@@ -420,7 +577,7 @@ class ZenxAdhesiveExpiryManager
             $where[] = "b.status = '" . zen_db_input($status) . "'";
         }
         if ($q !== '') {
-            $like = "'%" . zen_db_input($q) . "%'";
+            $like = self::likePattern($q);
             $where[] = "(p.products_model LIKE $like OR pd.products_name LIKE $like OR b.location LIKE $like OR b.note LIKE $like OR b.status LIKE $like)";
         }
         foreach (['from' => '>=', 'to' => '<='] as $key => $op) {
@@ -524,7 +681,7 @@ class ZenxAdhesiveExpiryManager
                 $conds[] = "pd.products_name REGEXP $re";
                 $conds[] = "cd.categories_name REGEXP $re";
             } else {
-                $like = "'%" . zen_db_input($k) . "%'";
+                $like = self::likePattern($k);
                 $conds[] = "pd.products_name LIKE $like";
                 $conds[] = "cd.categories_name LIKE $like";
             }
@@ -536,7 +693,7 @@ class ZenxAdhesiveExpiryManager
                                   WHERE b.products_id = p.products_id AND b.status = '"
                 . zen_db_input(self::activeStatus()) . "')";
         if ($q !== '') {
-            $like = "'%" . zen_db_input($q) . "%'";
+            $like = self::likePattern($q);
             $where .= " AND (pd.products_name LIKE $like OR p.products_model LIKE $like)";
         }
         return " FROM " . TABLE_PRODUCTS . " p
@@ -586,7 +743,7 @@ class ZenxAdhesiveExpiryManager
             $s = self::settings();
             $limit = max(1, min(100, (int)($s['product_search_limit'] ?? 20)));
         }
-        $like = "'%" . zen_db_input($q) . "%'";
+        $like = self::likePattern($q);
         $rs = $db->Execute("SELECT p.products_id, p.products_model, p.products_quantity, pd.products_name
             FROM " . TABLE_PRODUCTS . " p
             JOIN " . TABLE_PRODUCTS_DESCRIPTION . " pd
@@ -613,8 +770,18 @@ class ZenxAdhesiveExpiryManager
     {
         global $db;
         $id = (int)($data['id'] ?? 0);
+        $existing = $id > 0 ? self::get($id) : null;
+        $postedStatus = (string)($data['status'] ?? '');
+        // A status that is no longer in the setting (renamed/removed
+        // since the batch was saved) is kept as-is on an existing
+        // batch: editing the note must never reactivate a finished
+        // batch. Only a brand-new batch falls back to the live status.
+        $status = in_array($postedStatus, self::batchStatuses(), true)
+            ? $postedStatus
+            : ($existing ? (string)$existing['status'] : self::activeStatus());
         $fields = [
-            'products_id' => (int)$data['products_id'],
+            // An edit never moves a batch to a different product.
+            'products_id' => $existing ? (int)$existing['products_id'] : (int)$data['products_id'],
             'batch_qty' => max(0, min(2147483647, (int)$data['batch_qty'])),
             'expiry_date' => $data['expiry_date'],
             'expiry_label' => mb_substr((string)$data['expiry_label'], 0, 20, 'UTF-8'),
@@ -622,18 +789,31 @@ class ZenxAdhesiveExpiryManager
             'note' => mb_substr((string)$data['note'], 0, 255, 'UTF-8'),
             'received_date' => $data['received_date'] ?? null,
             'purchased_date' => $data['purchased_date'] ?? null,
-            'status' => in_array($data['status'] ?? '', self::batchStatuses(), true)
-                ? $data['status'] : self::activeStatus(),
+            'status' => $status,
             'updated_by' => mb_substr((string)$admin, 0, 80, 'UTF-8'),
         ];
         $set = [];
         foreach ($fields as $k => $v) {
             $set[] = $k . ' = ' . ($v === null ? 'NULL' : "'" . zen_db_input((string)$v) . "'");
         }
-        self::setEnabled((int)$data['products_id'], true, $admin);
+        self::setEnabled($fields['products_id'], true, $admin);
         if ($id > 0) {
             $db->Execute("UPDATE " . self::table() . " SET " . implode(', ', $set)
                 . ", updated_at = NOW() WHERE id = " . $id);
+            // A corrected use-by date (or a status change) ends any
+            // banner snooze for this batch, so the alert is judged
+            // against the new date at once.
+            if ($existing
+                && ((string)($existing['expiry_date'] ?? '') !== (string)($fields['expiry_date'] ?? '')
+                    || (string)$existing['status'] !== $status)) {
+                $rs = $db->Execute("SELECT COUNT(*) AS c FROM information_schema.TABLES"
+                    . " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '"
+                    . zen_db_input(self::snoozeTable()) . "'");
+                if ((int)$rs->fields['c'] > 0) {
+                    $db->Execute("DELETE FROM " . self::snoozeTable()
+                        . " WHERE alert_key = " . $id);
+                }
+            }
             $db->Execute("DELETE FROM " . TABLE_DB_CACHE);
             return $id;
         }

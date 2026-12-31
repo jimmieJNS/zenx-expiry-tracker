@@ -5,13 +5,51 @@ use Zencart\PluginSupport\ScriptedInstaller as ScriptedInstallBase;
 class ScriptedInstaller extends ScriptedInstallBase
 {
 
+    /**
+     * Banner snooze table, created/upgraded here at install time
+     * only (never on admin page views). v1.0.17 adds
+     * snoozed_expiry_date: the batch's use-by date when it was
+     * snoozed, so the alert returns if that date is corrected or
+     * the batch expires during the snooze. Existing snoozes are
+     * backfilled from their batches.
+     */
+    private function zenxEnsureSnoozeSchema(): void
+    {
+        global $db;
+        $prefix = defined('DB_PREFIX') ? (string)DB_PREFIX : '';
+        $snoozes = $prefix . 'zenx_expiry_alert_snoozes';
+        $db->Execute("CREATE TABLE IF NOT EXISTS " . $snoozes
+            . " (admin_id int NOT NULL, alert_key int NOT NULL,"
+            . " snooze_until date NOT NULL, date_created datetime NOT NULL,"
+            . " snoozed_expiry_date date NULL,"
+            . " PRIMARY KEY (admin_id, alert_key))"
+            . " ENGINE=MyISAM DEFAULT CHARSET=utf8mb4");
+        $col = $db->Execute("SHOW COLUMNS FROM " . $snoozes
+            . " LIKE 'snoozed_expiry_date'");
+        if ($col->EOF) {
+            $db->Execute("ALTER TABLE " . $snoozes
+                . " ADD snoozed_expiry_date date NULL AFTER date_created");
+        }
+        $batches = defined('TABLE_ZENX_ADHESIVE_EXPIRY_BATCHES')
+            ? TABLE_ZENX_ADHESIVE_EXPIRY_BATCHES
+            : $prefix . 'zenx_adhesive_expiry_batches';
+        $exists = $db->Execute("SELECT COUNT(*) AS c FROM information_schema.TABLES"
+            . " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '"
+            . zen_db_input($batches) . "'");
+        if ((int)$exists->fields['c'] > 0) {
+            $db->Execute("UPDATE " . $snoozes . " sn JOIN " . $batches
+                . " b ON b.id = sn.alert_key"
+                . " SET sn.snoozed_expiry_date = b.expiry_date"
+                . " WHERE sn.snoozed_expiry_date IS NULL");
+        }
+    }
+
     /** Rename legacy (pre-zenx_) tables to zenx_ names, preserving data.
      *  Runs on install/upgrade before schema creation. If both legacy and
      *  zenx_ tables exist, nothing is renamed or dropped. */
     private function zenxRenameLegacyTables(): void
     {
         global $db;
-        $db->Execute("CREATE TABLE IF NOT EXISTS " . (defined('DB_PREFIX') ? DB_PREFIX : '') . "zenx_expiry_alert_snoozes (admin_id int NOT NULL, alert_key int NOT NULL, snooze_until date NOT NULL, date_created datetime NOT NULL, PRIMARY KEY (admin_id, alert_key)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4");
         $prefix = defined('DB_PREFIX') ? (string)DB_PREFIX : '';
         $map = ['jns_adhesive_expiry_batches' => 'zenx_adhesive_expiry_batches'];
         $exists = function (string $t) use ($db): bool {
@@ -46,7 +84,6 @@ class ScriptedInstaller extends ScriptedInstallBase
     private function migrateRenamedPlugin(): void
     {
         global $db;
-        $db->Execute("CREATE TABLE IF NOT EXISTS " . (defined('DB_PREFIX') ? DB_PREFIX : '') . "zenx_expiry_alert_snoozes (admin_id int NOT NULL, alert_key int NOT NULL, snooze_until date NOT NULL, date_created datetime NOT NULL, PRIMARY KEY (admin_id, alert_key)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4");
         $legacy = [
             'unique_key' => 'JnsAdhesiveExpiry',
             'page_keys' => ['toolsJnsAdhesiveExpiry' => 'toolsZenxAdhesiveExpiry'],
@@ -117,6 +154,7 @@ class ScriptedInstaller extends ScriptedInstallBase
         if (!defined('IS_ADMIN_FLAG')) define('IS_ADMIN_FLAG', true);
         require_once dirname(__DIR__) . '/catalog/includes/classes/ZenxAdhesiveExpiryManager.php';
         ZenxAdhesiveExpiryManager::ensureSchema();
+        $this->zenxEnsureSnoozeSchema();
         zen_deregister_admin_pages(['toolsZenxAdhesiveExpiry']);
         zen_register_admin_page('toolsZenxAdhesiveExpiry', 'BOX_TOOLS_ZENX_ADHESIVE_EXPIRY',
             'FILENAME_ZENX_ADHESIVE_EXPIRY', '', 'catalog', 'Y', 30);
@@ -136,6 +174,7 @@ class ScriptedInstaller extends ScriptedInstallBase
         if (!defined('IS_ADMIN_FLAG')) define('IS_ADMIN_FLAG', true);
         require_once dirname(__DIR__) . '/catalog/includes/classes/ZenxAdhesiveExpiryManager.php';
         ZenxAdhesiveExpiryManager::ensureSchema();
+        $this->zenxEnsureSnoozeSchema();
         global $db;
         $db->Execute("INSERT IGNORE INTO " . TABLE_ADMIN_PAGES_TO_PROFILES
             . " (profile_id, page_key) VALUES (1, 'toolsZenxAdhesiveExpiry')");

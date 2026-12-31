@@ -11,7 +11,7 @@ global $db, $messageStack;
 require_once dirname(__DIR__) . '/catalog/includes/classes/ZenxAdhesiveExpiryManager.php';
 ZenxAdhesiveExpiryManager::ensureSchema();
 
-function zenx_ae_e($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
+function zenx_ae_e($s) { return htmlspecialchars((string)$s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); }
 function zenx_ae_admin() {
     global $db;
     $id = (int)($_SESSION['admin_id'] ?? 0);
@@ -57,6 +57,8 @@ function zenx_ae_json($payload) {
     exit;
 }
 
+$zenxAeFormOverride = null;      // typed batch values kept after a refused save
+$zenxAeSettingsOverride = null;  // typed settings kept after a refused field
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $zenxAeAjax = zenx_ae_str($_POST, 'zenx_ae_ajax') !== '';
     if (!hash_equals((string)($_SESSION['securityToken'] ?? ''), zenx_ae_str($_POST, 'securityToken'))) {
@@ -66,8 +68,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     $action = zenx_ae_str($_POST, 'zenx_ae_action');
     if ($action === 'save_settings') {
-        ZenxAdhesiveExpiryManager::saveSettings([
-            'alert_banner_enabled' => !empty($_POST['alert_banner_enabled']) ? '1' : '0',
+        $settingsResult = ZenxAdhesiveExpiryManager::saveSettings([
+            'alert_banner_enabled' => zenx_ae_str($_POST, 'alert_banner_enabled') === '1' ? '1' : '0',
             'alert_snooze_days' => zenx_ae_str($_POST, 'alert_snooze_days', true),
             'alert_days' => zenx_ae_str($_POST, 'alert_days') !== '' ? zenx_ae_str($_POST, 'alert_days') : '60',
             'unknown_candidate_keywords' => zenx_ae_str($_POST, 'unknown_candidate_keywords', true),
@@ -78,9 +80,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'batch_statuses' => zenx_ae_str($_POST, 'batch_statuses', true),
             'unknown_list_hint' => zenx_ae_str($_POST, 'unknown_list_hint', true),
             'review_hint' => zenx_ae_str($_POST, 'review_hint', true),
-        ]);
-        if (!$zenxAeAjax) $messageStack->add_session('Expiry Tracker settings saved.', 'success');
-        zen_redirect(zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY));
+        ], ['move_renamed_status' => zenx_ae_str($_POST, 'move_renamed_status') === '1']);
+        if ($settingsResult['errors'] !== []) {
+            // Keep what was typed on screen; valid fields were saved,
+            // refused fields kept their old values and are named.
+            foreach ($settingsResult['errors'] as $err) $messageStack->add($err, 'error');
+            foreach ($settingsResult['notices'] as $note) $messageStack->add($note, 'warning');
+            $zenxAeSettingsOverride = [
+                'alert_banner_enabled' => zenx_ae_str($_POST, 'alert_banner_enabled') === '1' ? '1' : '0',
+                'alert_snooze_days' => zenx_ae_str($_POST, 'alert_snooze_days', true),
+                'alert_days' => zenx_ae_str($_POST, 'alert_days'),
+                'unknown_candidate_keywords' => zenx_ae_str($_POST, 'unknown_candidate_keywords', true),
+                'earliest_year' => zenx_ae_str($_POST, 'earliest_year'),
+                'latest_year' => zenx_ae_str($_POST, 'latest_year'),
+                'list_per_page' => zenx_ae_str($_POST, 'list_per_page'),
+                'product_search_limit' => zenx_ae_str($_POST, 'product_search_limit'),
+                'batch_statuses' => zenx_ae_str($_POST, 'batch_statuses', true),
+                'unknown_list_hint' => zenx_ae_str($_POST, 'unknown_list_hint', true),
+                'review_hint' => zenx_ae_str($_POST, 'review_hint', true),
+                'move_renamed_status' => zenx_ae_str($_POST, 'move_renamed_status') === '1',
+            ];
+        } else {
+            foreach ($settingsResult['notices'] as $note) {
+                $messageStack->add_session($note, 'warning');
+            }
+            if (!$zenxAeAjax) $messageStack->add_session('Expiry Tracker settings saved.', 'success');
+            zen_redirect(zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY));
+        }
     }
     if ($action === 'product_state' || $action === 'toggle') {
         $pid = zenx_ae_int($_POST, 'products_id');
@@ -119,8 +145,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $existing = $batchId > 0 ? ZenxAdhesiveExpiryManager::get($batchId) : null;
         $deletedProductBatch = $existing && (int)$existing['products_id'] === $pid
             && !ZenxAdhesiveExpiryManager::product($pid);
-        if ($pid <= 0 || (!$deletedProductBatch && !ZenxAdhesiveExpiryManager::product($pid))) {
+        if ($pid <= 0 || $pid > 4294967295
+            || (!$deletedProductBatch && !ZenxAdhesiveExpiryManager::product($pid))) {
             $errors[] = 'Pick a product first (search above).';
+        }
+        if ($existing && (int)$existing['products_id'] !== $pid) {
+            $errors[] = 'That batch belongs to a different product and cannot be moved.';
+        }
+        $locationRaw = trim(zenx_ae_str($_POST, 'location', true));
+        $noteRaw = trim(zenx_ae_str($_POST, 'note', true));
+        if (!mb_check_encoding($locationRaw, 'UTF-8') || !mb_check_encoding($noteRaw, 'UTF-8')) {
+            $errors[] = 'Location and note must be readable text.';
+        }
+        if (mb_strlen($locationRaw, 'UTF-8') > 120) {
+            $errors[] = 'Location is longer than 120 characters; shorten it. Nothing was cut off.';
+        }
+        if (mb_strlen($noteRaw, 'UTF-8') > 255) {
+            $errors[] = 'Note is longer than 255 characters; shorten it. Nothing was cut off.';
         }
         if ($qtyRaw === '' || !preg_match('/^\d+$/', $qtyRaw)) {
             $errors[] = 'Batch quantity must be a whole number (0 or more).';
@@ -131,8 +172,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if ($parsed === null) $errors[] = 'Expiry must be a month (YYYY-MM) or a full date (YYYY-MM-DD).';
         [$firstYear, $lastYear] = ZenxAdhesiveExpiryManager::yearRange();
+        $unchangedDates = $existing ? [
+            'Expiry' => (string)($existing['expiry_date'] ?? ''),
+            'Purchased date' => (string)($existing['purchased_date'] ?? ''),
+            'Received date' => (string)($existing['received_date'] ?? ''),
+        ] : [];
         foreach (['Expiry' => $parsed[0] ?? '', 'Purchased date' => $purchased, 'Received date' => $received] as $what => $date) {
-            if ($date !== '' && $date !== null && !ZenxAdhesiveExpiryManager::yearAllowed($date)) {
+            if ($date !== '' && $date !== null
+                && ($unchangedDates[$what] ?? null) !== (string)$date
+                && !ZenxAdhesiveExpiryManager::yearAllowed($date)) {
                 $errors[] = $what . ' year must be between ' . $firstYear . ' and ' . $lastYear . '.';
             }
         }
@@ -147,7 +195,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$validDate($purchased)) $errors[] = 'Purchased date must be a real date (YYYY-MM-DD).';
         if ($errors) {
             if ($zenxAeAjax) zenx_ae_json(['ok' => false, 'error' => implode(' ', $errors)]);
-            foreach ($errors as $err) $messageStack->add_session($err, 'error');
+            foreach ($errors as $err) $messageStack->add($err, 'error');
+            $zenxAeFormOverride = [
+                'id' => $batchId,
+                'products_id' => $pid,
+                'batch_qty' => $qtyRaw,
+                'expiry_raw' => $expiryRaw,
+                'location' => $locationRaw,
+                'note' => $noteRaw,
+                'purchased_date' => $purchased,
+                'received_date' => $received,
+                'status' => zenx_ae_str($_POST, 'status'),
+            ];
         } else {
             $id = ZenxAdhesiveExpiryManager::save([
                 'id' => $batchId,
@@ -155,21 +214,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'batch_qty' => $qty,
                 'expiry_date' => $parsed[0],
                 'expiry_label' => $parsed[1],
-                'location' => mb_substr(trim(zenx_ae_str($_POST, 'location', true)), 0, 120, 'UTF-8'),
-                'note' => mb_substr(trim(zenx_ae_str($_POST, 'note', true)), 0, 255, 'UTF-8'),
+                'location' => $locationRaw,
+                'note' => $noteRaw,
                 'received_date' => $received === '' ? null : $received,
                 'purchased_date' => $purchased === '' ? null : $purchased,
-                'status' => zenx_ae_str($_POST, 'status') !== ''
-                    ? zenx_ae_str($_POST, 'status') : ZenxAdhesiveExpiryManager::activeStatus(),
+                // Passed exactly as posted: save() keeps an existing
+                // batch's own status when the posted one is not in
+                // the Batch statuses setting.
+                'status' => zenx_ae_str($_POST, 'status'),
             ], zenx_ae_admin());
             if (!$zenxAeAjax) $messageStack->add_session('Batch #' . $id . ' saved.', 'success');
             if ($zenxAeAjax) zenx_ae_json(zenx_ae_product_state($pid));
         }
     }
-    zen_redirect(zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY));
+    if ($zenxAeFormOverride === null && $zenxAeSettingsOverride === null) {
+        zen_redirect(zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY));
+    }
 }
 
 $aeSettings = ZenxAdhesiveExpiryManager::settings();
+if ($zenxAeSettingsOverride !== null) {
+    $aeSettings = array_merge($aeSettings, $zenxAeSettingsOverride);
+}
 $aeDefaults = ZenxAdhesiveExpiryManager::defaults();
 $batchStatuses = ZenxAdhesiveExpiryManager::batchStatuses();
 $activeStatus = $batchStatuses[0];
@@ -245,7 +311,13 @@ $dueSoon = date('Y-m-d', strtotime('+' . $alertDays . ' days'));
 
 $edit = null;
 if (zenx_ae_int($_GET, 'edit') > 0) $edit = ZenxAdhesiveExpiryManager::get(zenx_ae_int($_GET, 'edit'));
-$formPid = $edit ? (int)$edit['products_id'] : zenx_ae_int($_GET, 'add_pid');
+if ($zenxAeFormOverride !== null) {
+    // A refused save re-renders with exactly what was typed.
+    $edit = $zenxAeFormOverride + ['expiry_label' => '', 'expiry_date' => null];
+    if ((int)$edit['id'] === 0) $edit = null;
+}
+$formPid = $zenxAeFormOverride !== null ? (int)$zenxAeFormOverride['products_id']
+    : ($edit ? (int)$edit['products_id'] : zenx_ae_int($_GET, 'add_pid'));
 $formProduct = $formPid > 0 ? ZenxAdhesiveExpiryManager::product($formPid) : null;
 $searchResults = [];
 $pq = trim(zenx_ae_str($_GET, 'zenx_pq', true) !== '' ? zenx_ae_str($_GET, 'zenx_pq', true) : zenx_ae_str($_GET, 'pq', true));
@@ -369,7 +441,8 @@ foreach ($views as $v) { ?>
         if ($b['expiry_date'] < $today) $cls = 'zenx-ae-expired';
         elseif ($b['expiry_date'] <= $dueSoon) $cls = 'zenx-ae-due60';
     }
-    $over = (int)$b['active_batch_total'] > (int)$b['products_quantity'];
+    $over = ($b['products_quantity'] ?? null) !== null
+        && (int)$b['active_batch_total'] > (int)$b['products_quantity'];
 ?>
 <tr class="<?php echo $cls; ?>">
   <td><?php echo zenx_ae_e($b['expiry_label'] !== '' ? $b['expiry_label'] : ($b['expiry_date'] ?? 'unknown')); ?>
@@ -377,7 +450,7 @@ foreach ($views as $v) { ?>
   <td><strong><?php echo zenx_ae_e(($b['products_name'] ?? '') !== '' ? $b['products_name'] : '(deleted product)'); ?></strong><br>
       <small><?php echo zenx_ae_e($b['products_model']); ?></small></td>
   <td><?php echo (int)$b['batch_qty']; ?></td>
-  <td><?php echo $fmtQty($b['products_quantity']); ?>
+  <td><?php echo ($b['products_quantity'] ?? null) === null ? '&mdash;' : $fmtQty($b['products_quantity']); ?>
       <?php if ($over) echo '<br><strong style="color:#a00">Batches (' . (int)$b['active_batch_total'] . ') exceed stock!</strong>'; ?></td>
   <td><?php echo zenx_ae_e($b['location']); ?></td>
   <td><?php echo zenx_ae_e($b['note']); ?></td>
@@ -402,7 +475,9 @@ foreach ($views as $v) { ?>
 </div>
 <?php echo $pager($baseParams, 'page', $batchPage, $totalBatches, count($batches)); ?>
 
-<h2><?php echo $edit ? 'Edit batch #' . (int)$edit['id'] : 'Add a batch'; ?></h2>
+<h2><?php echo $edit ? 'Edit batch #' . (int)$edit['id']
+    : (($zenxAeFormOverride !== null && (int)$zenxAeFormOverride['id'] > 0)
+        ? 'Edit batch #' . (int)$zenxAeFormOverride['id'] : 'Add a batch'); ?></h2>
 <form method="get" action="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY); ?>" class="form-inline" style="margin-bottom:8px">
   <input type="hidden" name="cmd" value="<?php echo FILENAME_ZENX_ADHESIVE_EXPIRY; ?>">
   <label class="sr-only" for="zenx-ae-pq">Search product by model or name</label>
@@ -423,7 +498,7 @@ foreach ($views as $v) { ?>
 <form method="post" action="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY); ?>">
   <?php echo zenx_ae_token(); ?>
   <input type="hidden" name="zenx_ae_action" value="save">
-  <input type="hidden" name="id" value="<?php echo $edit ? (int)$edit['id'] : 0; ?>">
+  <input type="hidden" name="id" value="<?php echo $zenxAeFormOverride !== null ? (int)$zenxAeFormOverride['id'] : ($edit ? (int)$edit['id'] : 0); ?>">
   <input type="hidden" name="products_id" value="<?php echo $formPid; ?>">
   <div class="form-group">
     <strong>Product</strong>
@@ -436,32 +511,40 @@ foreach ($views as $v) { ?>
   <div class="row">
     <div class="col-sm-2 form-group"><label for="zenx-ae-qty">Batch qty (whole number)</label>
       <input id="zenx-ae-qty" type="number" name="batch_qty" min="0" max="2147483647" step="1" class="form-control"
-             value="<?php echo $edit ? (int)$edit['batch_qty'] : ''; ?>"></div>
+             value="<?php echo $zenxAeFormOverride !== null ? zenx_ae_e($zenxAeFormOverride['batch_qty']) : ($edit ? (int)$edit['batch_qty'] : ''); ?>"></div>
     <div class="col-sm-3 form-group"><label for="zenx-ae-expiry">Use-by (month or date)</label>
       <input id="zenx-ae-expiry" type="text" name="expiry" class="form-control" placeholder="2025-07 or 2025-07-31"
-             value="<?php echo $edit ? zenx_ae_e(($edit['expiry_label'] ?? '') !== '' ? $edit['expiry_label'] : ($edit['expiry_date'] ?? '')) : ''; ?>"></div>
+             value="<?php echo $zenxAeFormOverride !== null ? zenx_ae_e($zenxAeFormOverride['expiry_raw']) : ($edit ? zenx_ae_e(($edit['expiry_label'] ?? '') !== '' ? $edit['expiry_label'] : ($edit['expiry_date'] ?? '')) : ''); ?>"></div>
     <div class="col-sm-3 form-group"><label for="zenx-ae-location">Location</label>
       <input id="zenx-ae-location" type="text" name="location" maxlength="120" class="form-control" placeholder="Stockroom / shelf"
-             value="<?php echo $edit ? zenx_ae_e($edit['location']) : ''; ?>"></div>
+             value="<?php echo $zenxAeFormOverride !== null ? zenx_ae_e($zenxAeFormOverride['location']) : ($edit ? zenx_ae_e($edit['location']) : ''); ?>"></div>
     <div class="col-sm-2 form-group"><label for="zenx-ae-purchased">Purchased on</label>
       <input id="zenx-ae-purchased" type="date" name="purchased_date" class="form-control"
-             value="<?php echo $edit ? zenx_ae_e($edit['purchased_date'] ?? '') : ''; ?>"></div>
+             value="<?php echo $zenxAeFormOverride !== null ? zenx_ae_e($zenxAeFormOverride['purchased_date']) : ($edit ? zenx_ae_e($edit['purchased_date'] ?? '') : ''); ?>"></div>
     <div class="col-sm-2 form-group"><label for="zenx-ae-received">Received</label>
       <input id="zenx-ae-received" type="date" name="received_date" class="form-control"
-             value="<?php echo $edit ? zenx_ae_e($edit['received_date'] ?? '') : ''; ?>"></div>
+             value="<?php echo $zenxAeFormOverride !== null ? zenx_ae_e($zenxAeFormOverride['received_date']) : ($edit ? zenx_ae_e($edit['received_date'] ?? '') : ''); ?>"></div>
     <div class="col-sm-2 form-group"><label for="zenx-ae-batch-status">Status</label>
       <select id="zenx-ae-batch-status" name="status" class="form-control">
-        <?php foreach ($batchStatuses as $s) { ?>
-        <option value="<?php echo zenx_ae_e($s); ?>"<?php echo (($edit ? $edit['status'] : $activeStatus) === $s) ? ' selected' : ''; ?>><?php echo zenx_ae_e(ucfirst($s)); ?></option>
+        <?php
+        $formStatus = $zenxAeFormOverride !== null && $zenxAeFormOverride['status'] !== ''
+            ? $zenxAeFormOverride['status']
+            : ($edit ? (string)$edit['status'] : $activeStatus);
+        $statusOptions = $batchStatuses;
+        if (!in_array($formStatus, $statusOptions, true)) $statusOptions[] = $formStatus;
+        foreach ($statusOptions as $s) { ?>
+        <option value="<?php echo zenx_ae_e($s); ?>"<?php echo $formStatus === $s ? ' selected' : ''; ?>><?php
+          echo zenx_ae_e(ucfirst($s));
+          if (!in_array($s, $batchStatuses, true)) echo ' (not in Batch statuses setting)'; ?></option>
         <?php } ?>
       </select></div>
   </div>
   <div class="form-group"><label for="zenx-ae-note">Note</label>
     <input id="zenx-ae-note" type="text" name="note" class="form-control" maxlength="255"
-           value="<?php echo $edit ? zenx_ae_e($edit['note']) : ''; ?>"></div>
-  <button type="submit" class="btn btn-primary"<?php echo ($formProduct || $edit) ? '' : ' disabled'; ?>>
-    <?php echo $edit ? 'Save batch' : 'Add batch'; ?></button>
-  <?php if ($edit) { ?>
+           value="<?php echo $zenxAeFormOverride !== null ? zenx_ae_e($zenxAeFormOverride['note']) : ($edit ? zenx_ae_e($edit['note']) : ''); ?>"></div>
+  <button type="submit" class="btn btn-primary"<?php echo ($formProduct || $edit || $zenxAeFormOverride !== null) ? '' : ' disabled'; ?>>
+    <?php echo ($edit || ($zenxAeFormOverride !== null && (int)$zenxAeFormOverride['id'] > 0)) ? 'Save batch' : 'Add batch'; ?></button>
+  <?php if ($edit || $zenxAeFormOverride !== null) { ?>
   <a class="btn btn-default" href="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY); ?>">Cancel edit</a>
   <?php } ?>
 </form>
@@ -495,7 +578,7 @@ foreach ($views as $v) { ?>
   </div>
   <div class="form-group"><label for="zenx-ae-set-unknown-candidate-keywords">Unknown-date candidate keywords</label>
     <textarea id="zenx-ae-set-unknown-candidate-keywords" name="unknown_candidate_keywords" class="form-control" rows="3"><?php echo zenx_ae_e($aeSettings['unknown_candidate_keywords'] ?? $aeDefaults['unknown_candidate_keywords']); ?></textarea>
-    <small>Comma list matched on product and category names for the &ldquo;In stock, date unknown&rdquo; list. Blank = no candidate list. Default: <?php echo zenx_ae_e($aeDefaults['unknown_candidate_keywords']); ?></small></div>
+    <small>Comma list matched on product and category names for the &ldquo;In stock, date unknown&rdquo; list. At most 50 keywords, 1,000 characters in total; a longer list is refused, never cut. Blank = no candidate list. Default: <?php echo zenx_ae_e($aeDefaults['unknown_candidate_keywords']); ?></small></div>
   <div class="row">
     <div class="col-sm-3 form-group"><label for="zenx-ae-set-list-per-page">List rows per page</label>
       <input type="number" id="zenx-ae-set-list-per-page" name="list_per_page" min="5" max="200" class="form-control"
@@ -508,16 +591,19 @@ foreach ($views as $v) { ?>
     <div class="col-sm-6 form-group"><label for="zenx-ae-set-batch-statuses">Batch statuses</label>
       <input type="text" id="zenx-ae-set-batch-statuses" name="batch_statuses" class="form-control"
              value="<?php echo zenx_ae_e($aeSettings['batch_statuses'] ?? $aeDefaults['batch_statuses']); ?>">
-      <small>Comma list; the first is the live/default status used by counts and the banner. Renaming a status does not rename existing batches. Default: <?php echo zenx_ae_e($aeDefaults['batch_statuses']); ?></small></div>
+      <small>Comma list of one-word statuses; the first is the live/default status used by counts and the banner. expired, due_soon, archived and all are reserved for the plugin's own lists. Renaming a status does not rename existing batches &mdash; a batch whose status is removed stays under Archived and keeps that status when edited. Default: <?php echo zenx_ae_e($aeDefaults['batch_statuses']); ?></small>
+      <div><label><input type="checkbox" name="move_renamed_status" value="1"<?php echo !empty($aeSettings['move_renamed_status']) ? ' checked' : ''; ?>>
+      Move existing batches if I rename the first (live) status</label>
+      <div><small>Required to rename the live status while batches still use the old name, so their expiry warnings stay on under the new name. Default: off (rename refused).</small></div></div></div>
   </div>
   <div class="form-group"><label for="zenx-ae-set-unknown-list-hint">Unknown-date list hint</label>
     <input type="text" id="zenx-ae-set-unknown-list-hint" name="unknown_list_hint" class="form-control"
            value="<?php echo zenx_ae_e($aeSettings['unknown_list_hint'] ?? $aeDefaults['unknown_list_hint']); ?>">
-    <small>Shown above the &ldquo;In stock, date unknown&rdquo; list. Default: <?php echo zenx_ae_e($aeDefaults['unknown_list_hint']); ?></small></div>
+    <small>Shown above the &ldquo;In stock, date unknown&rdquo; list. Blank restores the default. Default: <?php echo zenx_ae_e($aeDefaults['unknown_list_hint']); ?></small></div>
   <div class="form-group"><label for="zenx-ae-set-review-hint">Review hint</label>
     <input type="text" id="zenx-ae-set-review-hint" name="review_hint" class="form-control"
            value="<?php echo zenx_ae_e($aeSettings['review_hint'] ?? $aeDefaults['review_hint']); ?>">
-    <small>Finishes &ldquo;Work the list as you check packages, and &hellip;&rdquo; in How It Works. Default: <?php echo zenx_ae_e($aeDefaults['review_hint']); ?></small></div>
+    <small>Finishes &ldquo;Work the list as you check packages, and &hellip;&rdquo; in How It Works. Blank restores the default. Default: <?php echo zenx_ae_e($aeDefaults['review_hint']); ?></small></div>
   <button type="submit" class="btn btn-primary">Save settings</button>
 </form>
 

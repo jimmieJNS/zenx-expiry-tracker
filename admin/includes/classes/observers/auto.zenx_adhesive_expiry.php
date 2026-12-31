@@ -63,7 +63,7 @@ class zcObserverZenxAdhesiveExpiry extends base
                 : max(1, min(365, (int)($bs['alert_days'] ?? 60)));
             $table = defined('TABLE_ZENX_ADHESIVE_EXPIRY_BATCHES')
                 ? TABLE_ZENX_ADHESIVE_EXPIRY_BATCHES : DB_PREFIX . 'zenx_adhesive_expiry_batches';
-            $this->ensureSnoozeTable();
+            $snoozeClause = $this->snoozeHideClause();
             $r = $db->Execute("SELECT b.id, b.expiry_date, b.batch_qty, p.products_model, pd.products_name,"
                 . " DATEDIFF(b.expiry_date, CURDATE()) AS days_left"
                 . " FROM " . $table . " b"
@@ -74,7 +74,7 @@ class zcObserverZenxAdhesiveExpiry extends base
                 . " AND b.expiry_date <= DATE_ADD(CURDATE(), INTERVAL " . $days . " DAY)"
                 . " AND NOT EXISTS (SELECT 1 FROM " . DB_PREFIX . "zenx_adhesive_expiry_products ep"
                 . " WHERE ep.products_id = b.products_id AND ep.enabled = 0)"
-                . " AND NOT EXISTS (SELECT 1 FROM " . $this->snoozeTable() . " sn WHERE sn.admin_id = " . (int)$_SESSION['admin_id'] . " AND sn.alert_key = b.id AND sn.snooze_until >= CURDATE())"
+                . $snoozeClause
                 . " ORDER BY b.expiry_date ASC");
             $expired = 0; $due = 0; $soonest = null; $keys = [];
             while (!$r->EOF) {
@@ -135,7 +135,9 @@ class zcObserverZenxAdhesiveExpiry extends base
                 : 'index.php?cmd=zenx_adhesive_expiry',
             'token' => (string)($_SESSION['securityToken'] ?? ''),
         ];
-        echo '<script>window.zenxExpiryCfg=' . json_encode($cfg) . ';</script>' . "\n";
+        echo '<script>window.zenxExpiryCfg='
+            . json_encode($cfg, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)
+            . ';</script>' . "\n";
         echo <<<'JS'
 <script>(function(){
   var cfg=window.zenxExpiryCfg||{};
@@ -159,7 +161,7 @@ class zcObserverZenxAdhesiveExpiry extends base
     +'#zenx-expiry-panel .zx-exp-err{color:#c0392b}'
     +'</style>'
     +'<div class="zx-exp-head"><span class="zx-exp-title">Expiry Tracker</span>'
-    +'<label class="zx-exp-toggle"><input type="checkbox" class="zx-exp-switch" id="zenx-expiry-enabled">'
+    +'<label class="zx-exp-toggle"><input type="checkbox" form="zenx-expiry-no-form" class="zx-exp-switch" id="zenx-expiry-enabled">'
     +' Enable expiry tracker for this product</label></div>'
     +'<div class="zx-exp-hint">Off: no expiry tracking for this product. On: record use-by batches here — same records as Catalog &gt; zenX Expiry Tracker.</div>'
     +'<div class="zx-exp-body" id="zenx-expiry-body" style="display:none"></div>'
@@ -188,17 +190,20 @@ class zcObserverZenxAdhesiveExpiry extends base
   function field(label,name,value,type,ph,attrs,rowId){
     var id='zx-exp-'+(rowId||0)+'-'+name;
     return '<div class="zx-exp-field"><label for="'+id+'">'+label+'</label>'
-      +'<input id="'+id+'" class="form-control" type="'+(type||'text')+'" name="'+name+'" value="'
+      +'<input form="zenx-expiry-no-form" id="'+id+'" class="form-control" type="'+(type||'text')+'" name="'+name+'" value="'
       +esc(value)+'" placeholder="'+esc(ph||'')+'"'+(attrs||'')+'></div>';
   }
   function rowHtml(b){
     var expiry=b?((b.expiry_label&&String(b.expiry_label)!=='')?String(b.expiry_label)
       :(b.expiry_date?String(b.expiry_date):'')):'';
-    var statuses=(cfg.statuses&&cfg.statuses.length)?cfg.statuses:['active','used','discarded'];
-    var status=b?b.status:statuses[0];
+    var statuses=(cfg.statuses&&cfg.statuses.length)?cfg.statuses.slice():['active','used','discarded'];
+    var status=b?String(b.status):statuses[0];
+    if(statuses.indexOf(status)===-1)statuses.push(status);
     var opts=statuses.map(function(s){
-      return '<option value="'+s+'"'+(status===s?' selected':'')+'>'
-        +s.charAt(0).toUpperCase()+s.slice(1)+'</option>';}).join('');
+      var label=s.charAt(0).toUpperCase()+s.slice(1);
+      if((cfg.statuses||[]).indexOf(s)===-1)label+=' (not in Batch statuses setting)';
+      return '<option value="'+esc(s)+'"'+(status===s?' selected':'')+'>'
+        +esc(label)+'</option>';}).join('');
     var rid=b?b.id:0;
     return '<div class="zx-exp-row" data-id="'+rid+'">'
       +field('Batch qty (whole number)','batch_qty',b?b.batch_qty:'','number','0',' min="0" max="2147483647" step="1"',rid)
@@ -206,7 +211,7 @@ class zcObserverZenxAdhesiveExpiry extends base
       +field('Location','location',b?b.location:'','text','Stockroom / shelf',' maxlength="120"',rid)
       +field('Purchased on','purchased_date',b&&b.purchased_date?b.purchased_date:'','date','','',rid)
       +field('Received','received_date',b&&b.received_date?b.received_date:'','date','','',rid)
-      +'<div class="zx-exp-field"><label for="zx-exp-'+rid+'-status">Status</label><select id="zx-exp-'+rid+'-status" class="form-control" name="status">'+opts+'</select></div>'
+      +'<div class="zx-exp-field"><label for="zx-exp-'+rid+'-status">Status</label><select form="zenx-expiry-no-form" id="zx-exp-'+rid+'-status" class="form-control" name="status">'+opts+'</select></div>'
       +field('Note','note',b?b.note:'','text','',' maxlength="255"',rid)
       +'<button type="button" class="btn btn-primary zx-exp-save">'+(b?'Save batch':'Add batch')+'</button>'
       +(b?'<button type="button" class="btn btn-danger zx-exp-del">Delete</button>':'')
@@ -286,6 +291,7 @@ JS;
         foreach (explode(',', (string)($bs['batch_statuses'] ?? '')) as $part) {
             $part = strtolower(trim($part));
             if ($part !== '' && preg_match('/^[a-z0-9_-]{1,20}$/', $part)
+                && !in_array($part, ['expired', 'due_soon', 'archived', 'all'], true)
                 && !in_array($part, $out, true)) $out[] = $part;
         }
         return $out !== [] ? $out : ['active', 'used', 'discarded'];
@@ -311,9 +317,56 @@ JS;
         return $days !== [] ? $days : [5, 10, 15, 20, 25];
     }
     private function snoozeTable() { return (defined('DB_PREFIX') ? (string)DB_PREFIX : '') . 'zenx_expiry_alert_snoozes'; }
-    private function ensureSnoozeTable() {
+    private function batchesTable() {
+        return defined('TABLE_ZENX_ADHESIVE_EXPIRY_BATCHES')
+            ? TABLE_ZENX_ADHESIVE_EXPIRY_BATCHES
+            : (defined('DB_PREFIX') ? (string)DB_PREFIX : '') . 'zenx_adhesive_expiry_batches';
+    }
+    /**
+     * Snooze schema state, read-only: the table is created by the
+     * installer, never on an admin page view. Returns
+     * [tableExists, hasSnoozedExpiryDateColumn].
+     */
+    private function snoozeSchema() {
+        static $state = null;
+        if ($state !== null) return $state;
+        $state = [false, false];
         global $db;
-        $db->Execute("CREATE TABLE IF NOT EXISTS " . $this->snoozeTable() . " (admin_id int NOT NULL, alert_key int NOT NULL, snooze_until date NOT NULL, date_created datetime NOT NULL, PRIMARY KEY (admin_id, alert_key)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4");
+        try {
+            $rs = $db->Execute("SELECT COLUMN_NAME FROM information_schema.COLUMNS"
+                . " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '"
+                . zen_db_input($this->snoozeTable()) . "'");
+            while (!$rs->EOF) {
+                $state[0] = true;
+                if ((string)$rs->fields['COLUMN_NAME'] === 'snoozed_expiry_date') $state[1] = true;
+                $rs->MoveNext();
+            }
+        } catch (Throwable $e) {
+        }
+        return $state;
+    }
+    /**
+     * SQL fragment hiding batches this admin snoozed. A snooze ends
+     * ON its date (the alert returns that day, as documented), when
+     * the batch's use-by date is corrected, and as soon as a batch
+     * that was due soon when snoozed actually expires. A batch that
+     * was already expired when snoozed stays snoozed for the period.
+     */
+    private function snoozeHideClause() {
+        [$tableExists, $hasExpiryCol] = $this->snoozeSchema();
+        if (!$tableExists) return '';
+        $hide = "sn.admin_id = " . (int)($_SESSION['admin_id'] ?? 0)
+            . " AND sn.alert_key = b.id AND sn.snooze_until > CURDATE()";
+        if ($hasExpiryCol) {
+            $hide .= " AND (sn.snoozed_expiry_date IS NULL"
+                . " OR sn.snoozed_expiry_date <=> b.expiry_date)"
+                . " AND (b.expiry_date >= CURDATE()"
+                . " OR (sn.snoozed_expiry_date IS NOT NULL"
+                . " AND sn.snoozed_expiry_date < DATE(sn.date_created)))";
+        } else {
+            $hide .= " AND b.expiry_date >= CURDATE()";
+        }
+        return " AND NOT EXISTS (SELECT 1 FROM " . $this->snoozeTable() . " sn WHERE " . $hide . ")";
     }
     private function handleSnooze() {
         if (!is_string($_POST['zenx_snooze_plugin'] ?? null)
@@ -322,22 +375,51 @@ JS;
         $daysRaw = $_POST['zenx_snooze_days'] ?? 0;
         $days = is_scalar($daysRaw) ? (int)$daysRaw : 0;
         $token = is_string($_POST['securityToken'] ?? null) ? $_POST['securityToken'] : '';
-        if (empty($_SESSION['admin_id']) || !in_array($days, $this->snoozeDayChoices(), true)
+        if (empty($_SESSION['admin_id']) || !$this->canAccess()
+            || !in_array($days, $this->snoozeDayChoices(), true)
             || empty($_SESSION['securityToken']) || !hash_equals((string)$_SESSION['securityToken'], $token)) {
             echo json_encode(['ok'=>false]); exit;
         }
         global $db;
         try {
-            $this->ensureSnoozeTable();
+            [$tableExists, $hasExpiryCol] = $this->snoozeSchema();
+            if (!$tableExists) { echo json_encode(['ok'=>false]); exit; }
             $keysRaw = is_string($_POST['zenx_snooze_keys'] ?? null) ? $_POST['zenx_snooze_keys'] : '';
-            $keys = array_filter(array_map('intval', explode(',', $keysRaw)));
-            foreach ($keys as $k) {
-                $db->Execute("REPLACE INTO " . $this->snoozeTable()
-                    . " (admin_id, alert_key, snooze_until, date_created) VALUES ("
-                    . (int)$_SESSION['admin_id'] . ", " . $k
-                    . ", DATE_ADD(CURDATE(), INTERVAL " . $days . " DAY), NOW())");
+            // Only plain whole numbers that fit the alert_key column;
+            // anything else (huge, negative, text, empty) is ignored.
+            $wanted = [];
+            foreach (explode(',', $keysRaw) as $part) {
+                $part = trim($part);
+                if ($part === '' || !ctype_digit($part)) continue;
+                $digits = ltrim($part, '0');
+                if ($digits === '' || strlen($digits) > 10
+                    || (float)$digits > 2147483647) continue;
+                $wanted[(int)$digits] = (int)$digits;
             }
-            echo json_encode(['ok'=>true,'days'=>$days,'count'=>count($keys)]);
+            // Store snoozes only for batches that actually exist, so a
+            // made-up number can never reach the database as an error
+            // or as a stray row. No cap on how many: the banner's own
+            // button sends every batch it counts.
+            $stored = 0;
+            foreach (array_chunk(array_values($wanted), 500) as $chunk) {
+                $rs = $db->Execute("SELECT id, expiry_date FROM " . $this->batchesTable()
+                    . " WHERE id IN (" . implode(',', $chunk) . ")");
+                while (!$rs->EOF) {
+                    $expiry = $rs->fields['expiry_date'] ?? null;
+                    $db->Execute("REPLACE INTO " . $this->snoozeTable()
+                        . " (admin_id, alert_key, snooze_until, date_created"
+                        . ($hasExpiryCol ? ", snoozed_expiry_date" : "") . ") VALUES ("
+                        . (int)$_SESSION['admin_id'] . ", " . (int)$rs->fields['id']
+                        . ", DATE_ADD(CURDATE(), INTERVAL " . $days . " DAY), NOW()"
+                        . ($hasExpiryCol
+                            ? ", " . ($expiry === null ? "NULL" : "'" . zen_db_input((string)$expiry) . "'")
+                            : "")
+                        . ")");
+                    $stored++;
+                    $rs->MoveNext();
+                }
+            }
+            echo json_encode(['ok'=>true,'days'=>$days,'count'=>$stored]);
         } catch (Throwable $e) { echo json_encode(['ok'=>false]); }
         exit;
     }
