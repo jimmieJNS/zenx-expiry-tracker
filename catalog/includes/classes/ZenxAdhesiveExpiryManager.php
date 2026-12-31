@@ -92,8 +92,8 @@ class ZenxAdhesiveExpiryManager
      * One-time repair (v1.0.15): earlier versions stored location/note
      * after Zen Cart's admin filter had encoded &, quotes and angle
      * brackets, and re-encoded them on every save, so the text grew
-     * (& -> &amp; -> &amp;amp; ...). Decode each stored value once -
-     * exactly the inverse of one filter pass - then never again.
+     * (& -> &amp; -> &amp;amp; ...). Decode each stored value until
+     * no layer is left, then never again.
      * Guarded by a settings flag row.
      */
     private static function cleanStoredEntitiesOnce()
@@ -101,13 +101,13 @@ class ZenxAdhesiveExpiryManager
         global $db;
         try {
             $rs = $db->Execute("SELECT setting_value FROM " . self::settingsTable()
-                . " WHERE setting_key = 'entities_cleaned_v115' LIMIT 1");
+                . " WHERE setting_key = 'entities_cleaned_v116' LIMIT 1");
             if (!$rs->EOF) return;
             $rows = $db->Execute("SELECT id, location, note FROM " . self::table()
                 . " WHERE location LIKE '%&%' OR note LIKE '%&%'");
             while (!$rows->EOF) {
-                $loc = htmlspecialchars_decode((string)$rows->fields['location'], ENT_QUOTES);
-                $note = htmlspecialchars_decode((string)$rows->fields['note'], ENT_QUOTES);
+                $loc = self::fullyDecoded((string)$rows->fields['location']);
+                $note = self::fullyDecoded((string)$rows->fields['note']);
                 if ($loc !== (string)$rows->fields['location']
                     || $note !== (string)$rows->fields['note']) {
                     $db->Execute("UPDATE " . self::table() . " SET location = '"
@@ -118,9 +118,19 @@ class ZenxAdhesiveExpiryManager
                 $rows->MoveNext();
             }
             $db->Execute("INSERT IGNORE INTO " . self::settingsTable()
-                . " (setting_key, setting_value) VALUES ('entities_cleaned_v115', '1')");
+                . " (setting_key, setting_value) VALUES ('entities_cleaned_v116', '1')");
         } catch (Throwable $e) {
         }
+    }
+
+    /** Undo any number of encoding layers. Each pass only gets shorter. */
+    private static function fullyDecoded($text)
+    {
+        do {
+            $before = $text;
+            $text = htmlspecialchars_decode($text, ENT_QUOTES);
+        } while ($text !== $before);
+        return $text;
     }
 
     /** Can the signed-in admin open the tracker page? Banner/panel gate. */
@@ -164,6 +174,8 @@ class ZenxAdhesiveExpiryManager
             'alert_snooze_days' => '5,10,15,20,25', // Remind-me-in choices (days)
             'alert_days' => '60',             // due-soon window (banner, counts, tracker page)
             'unknown_candidate_keywords' => 'expires,use-by,best by,perishable,food,medicine,vitamin,supplement,battery,paint,chemical,cleaner,primer,adhesive,sealant',
+            'earliest_year' => '2000',        // oldest year accepted in a date
+            'latest_year' => '2100',          // newest year accepted in a date
             'list_per_page' => '25',          // batches / unknown-date rows per admin page
             'product_search_limit' => '20',
             'batch_statuses' => 'active,used,discarded', // first = live/default status
@@ -198,6 +210,8 @@ class ZenxAdhesiveExpiryManager
             if ($k === 'alert_banner_enabled') $v = ($v === '1') ? '1' : '0';
             if ($k === 'alert_snooze_days') $v = implode(',', self::snoozeDayChoices($v));
             if ($k === 'alert_days') $v = (string)max(1, min(365, (int)$v));
+            if ($k === 'earliest_year') $v = (string)max(1900, min(9999, (int)$v));
+            if ($k === 'latest_year') $v = (string)max(1900, min(9999, (int)$v));
             if ($k === 'list_per_page') $v = (string)max(5, min(200, (int)$v));
             if ($k === 'product_search_limit') $v = (string)max(1, min(100, (int)$v));
             if ($k === 'batch_statuses') $v = implode(',', self::batchStatuses($v));
@@ -291,6 +305,23 @@ class ZenxAdhesiveExpiryManager
         }
         $s = self::settings();
         return max(1, min(365, (int)($s['alert_days'] ?? 60)));
+    }
+
+    /** [earliest, latest] year accepted in any date (settings). */
+    public static function yearRange()
+    {
+        $s = self::settings();
+        $a = (int)($s['earliest_year'] ?? 2000);
+        $b = (int)($s['latest_year'] ?? 2100);
+        return [min($a, $b), max($a, $b)];
+    }
+
+    /** Is the year of a YYYY-MM-DD date inside yearRange()? */
+    public static function yearAllowed($date)
+    {
+        [$from, $to] = self::yearRange();
+        $y = (int)substr((string)$date, 0, 4);
+        return $y >= $from && $y <= $to;
     }
 
     /** Admin list rows per page (list_per_page setting, default 25). */
@@ -489,7 +520,7 @@ class ZenxAdhesiveExpiryManager
             // Whole-word match for single words (so "paint" does not find
             // "painting"), allowing a simple plural; phrases match as text.
             if (preg_match('/^[\p{L}\p{N}-]+$/u', $k)) {
-                $re = "'\\\\b" . zen_db_input(preg_quote($k, '/')) . "(s|es)?\\\\b'";
+                $re = "'(^|[^[:alnum:]])" . zen_db_input($k) . "(s|es)?([^[:alnum:]]|$)'";
                 $conds[] = "pd.products_name REGEXP $re";
                 $conds[] = "cd.categories_name REGEXP $re";
             } else {

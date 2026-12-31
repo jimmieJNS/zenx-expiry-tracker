@@ -16,7 +16,19 @@ GPL-2.0-or-later. See INSTRUCTIONS.md.
 
 ## Upgrading from v1.0.1 or earlier (plugin renamed in v1.0.2)
 
-Copy the `ZenxAdhesiveExpiry` folder into `zc_plugins/`, then install **zenX Expiry Tracker** v1.0.15 from Admin > Plugins > Plugin Manager. Do not uninstall the old plugin first. The installer migrates the old registration, admin page and profile grants; configuration keys, settings and data are unchanged. Once v1.0.15 shows installed and enabled, delete the old plugin folder from `zc_plugins/`.
+Copy the `ZenxAdhesiveExpiry` folder into `zc_plugins/`, then install **zenX Expiry Tracker** v1.0.16 from Admin > Plugins > Plugin Manager. Do not uninstall the old plugin first. The installer migrates the old registration, admin page and profile grants; configuration keys, settings and data are unchanged. Once v1.0.16 shows installed and enabled, delete the old plugin folder from `zc_plugins/`.
+
+## v1.0.16 (2026-12-30)
+
+* Text garbled by older versions is now fully cleaned on upgrade, however
+  many times it had been saved. (If you really meant to store text such as
+  `&amp;`, check it after upgrading.)
+* Mistyped years are refused. The accepted range is two settings,
+  2000 to 2100 by default.
+* Every label in Settings is tied to its field.
+* Saving a batch that no longer exists says so.
+* The lists scroll sideways inside the page on narrow screens.
+* The unknown-date keyword match also works on MySQL 5.7.
 
 ## v1.0.15 (2026-12-30)
 

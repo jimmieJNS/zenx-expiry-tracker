@@ -71,6 +71,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'alert_snooze_days' => zenx_ae_str($_POST, 'alert_snooze_days', true),
             'alert_days' => zenx_ae_str($_POST, 'alert_days') !== '' ? zenx_ae_str($_POST, 'alert_days') : '60',
             'unknown_candidate_keywords' => zenx_ae_str($_POST, 'unknown_candidate_keywords', true),
+            'earliest_year' => zenx_ae_str($_POST, 'earliest_year') !== '' ? zenx_ae_str($_POST, 'earliest_year') : '2000',
+            'latest_year' => zenx_ae_str($_POST, 'latest_year') !== '' ? zenx_ae_str($_POST, 'latest_year') : '2100',
             'list_per_page' => zenx_ae_str($_POST, 'list_per_page') !== '' ? zenx_ae_str($_POST, 'list_per_page') : '25',
             'product_search_limit' => zenx_ae_str($_POST, 'product_search_limit') !== '' ? zenx_ae_str($_POST, 'product_search_limit') : '20',
             'batch_statuses' => zenx_ae_str($_POST, 'batch_statuses', true),
@@ -128,6 +130,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $qty = (int)$qtyRaw;
         }
         if ($parsed === null) $errors[] = 'Expiry must be a month (YYYY-MM) or a full date (YYYY-MM-DD).';
+        [$firstYear, $lastYear] = ZenxAdhesiveExpiryManager::yearRange();
+        foreach (['Expiry' => $parsed[0] ?? '', 'Purchased date' => $purchased, 'Received date' => $received] as $what => $date) {
+            if ($date !== '' && $date !== null && !ZenxAdhesiveExpiryManager::yearAllowed($date)) {
+                $errors[] = $what . ' year must be between ' . $firstYear . ' and ' . $lastYear . '.';
+            }
+        }
+        if ($batchId > 0 && !$existing) {
+            $errors[] = 'That batch no longer exists. Reload the page.';
+        }
         $validDate = static function ($v) {
             return $v === '' || (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v, $m)
                 && checkdate((int)$m[2], (int)$m[3], (int)$m[1]));
@@ -247,6 +258,7 @@ if ($pq !== '') $searchResults = ZenxAdhesiveExpiryManager::searchProducts($pq);
 <title>zenX Expiry Tracker</title>
 <?php require DIR_WS_INCLUDES . 'admin_html_head.php'; ?>
 <style>
+.container-fluid small{overflow-wrap:anywhere}
 .zenx-ae-expired{background:#f8d7da!important}
 .zenx-ae-due60{background:#fff3cd!important}
 .zenx-ae-cards{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
@@ -341,6 +353,7 @@ foreach ($views as $v) { ?>
 </form>
 <?php echo $pager($baseParams, 'page', $batchPage, $totalBatches, count($batches)); ?>
 
+<div class="table-responsive">
 <table class="table table-bordered table-striped">
 <thead><tr>
 <th>Expiry</th><th>Product</th><th>Batch qty</th><th>Stock qty</th><th>Location</th>
@@ -386,6 +399,7 @@ foreach ($views as $v) { ?>
 <?php } ?>
 </tbody>
 </table>
+</div>
 <?php echo $pager($baseParams, 'page', $batchPage, $totalBatches, count($batches)); ?>
 
 <h2><?php echo $edit ? 'Edit batch #' . (int)$edit['id'] : 'Add a batch'; ?></h2>
@@ -412,7 +426,7 @@ foreach ($views as $v) { ?>
   <input type="hidden" name="id" value="<?php echo $edit ? (int)$edit['id'] : 0; ?>">
   <input type="hidden" name="products_id" value="<?php echo $formPid; ?>">
   <div class="form-group">
-    <label>Product</label>
+    <strong>Product</strong>
     <div><?php echo $formProduct
         ? '<strong>' . zenx_ae_e($formProduct['products_name']) . '</strong> (' . zenx_ae_e($formProduct['products_model'])
           . ') &mdash; stock ' . $fmtQty($formProduct['products_quantity'])
@@ -462,38 +476,46 @@ foreach ($views as $v) { ?>
     <div><small>Off = don't show the banner at all. Batches and this page still work. Default: on.</small></div>
   </div>
   <div class="row">
-    <div class="col-sm-4 form-group"><label>Remind-me-in day choices</label>
-      <input type="text" name="alert_snooze_days" class="form-control"
+    <div class="col-sm-4 form-group"><label for="zenx-ae-set-alert-snooze-days">Remind-me-in day choices</label>
+      <input type="text" id="zenx-ae-set-alert-snooze-days" name="alert_snooze_days" class="form-control"
              value="<?php echo zenx_ae_e($aeSettings['alert_snooze_days'] ?? $aeDefaults['alert_snooze_days']); ?>">
       <small>Your own snooze choices, comma list of days (1-365, up to 10). Default: <?php echo zenx_ae_e($aeDefaults['alert_snooze_days']); ?></small></div>
-    <div class="col-sm-3 form-group"><label>Due-soon window (days)</label>
-      <input type="number" name="alert_days" min="1" max="365" class="form-control"
+    <div class="col-sm-3 form-group"><label for="zenx-ae-set-alert-days">Due-soon window (days)</label>
+      <input type="number" id="zenx-ae-set-alert-days" name="alert_days" min="1" max="365" class="form-control"
              value="<?php echo zenx_ae_e($aeSettings['alert_days'] ?? $aeDefaults['alert_days']); ?>">
       <small>Banner, counts and this page warn this many days before expiry. Default: <?php echo zenx_ae_e($aeDefaults['alert_days']); ?></small></div>
   </div>
-  <div class="form-group"><label>Unknown-date candidate keywords</label>
-    <textarea name="unknown_candidate_keywords" class="form-control" rows="3"><?php echo zenx_ae_e($aeSettings['unknown_candidate_keywords'] ?? $aeDefaults['unknown_candidate_keywords']); ?></textarea>
+  <div class="row">
+<?php foreach (['earliest_year' => 'Earliest year accepted', 'latest_year' => 'Latest year accepted'] as $yk => $yl) { ?>
+    <div class="col-sm-3 form-group"><label for="zenx-ae-set-<?php echo $yk; ?>"><?php echo $yl; ?></label>
+      <input type="number" id="zenx-ae-set-<?php echo $yk; ?>" name="<?php echo $yk; ?>" min="1900" max="9999" class="form-control"
+             value="<?php echo zenx_ae_e($aeSettings[$yk] ?? $aeDefaults[$yk]); ?>">
+      <small>Catches mistyped dates. Default: <?php echo zenx_ae_e($aeDefaults[$yk]); ?></small></div>
+<?php } ?>
+  </div>
+  <div class="form-group"><label for="zenx-ae-set-unknown-candidate-keywords">Unknown-date candidate keywords</label>
+    <textarea id="zenx-ae-set-unknown-candidate-keywords" name="unknown_candidate_keywords" class="form-control" rows="3"><?php echo zenx_ae_e($aeSettings['unknown_candidate_keywords'] ?? $aeDefaults['unknown_candidate_keywords']); ?></textarea>
     <small>Comma list matched on product and category names for the &ldquo;In stock, date unknown&rdquo; list. Blank = no candidate list. Default: <?php echo zenx_ae_e($aeDefaults['unknown_candidate_keywords']); ?></small></div>
   <div class="row">
-    <div class="col-sm-3 form-group"><label>List rows per page</label>
-      <input type="number" name="list_per_page" min="5" max="200" class="form-control"
+    <div class="col-sm-3 form-group"><label for="zenx-ae-set-list-per-page">List rows per page</label>
+      <input type="number" id="zenx-ae-set-list-per-page" name="list_per_page" min="5" max="200" class="form-control"
              value="<?php echo zenx_ae_e($aeSettings['list_per_page'] ?? $aeDefaults['list_per_page']); ?>">
       <small>Batches and unknown-date candidates per page; both lists page through everything. Default: <?php echo zenx_ae_e($aeDefaults['list_per_page']); ?></small></div>
-    <div class="col-sm-3 form-group"><label>Product search limit</label>
-      <input type="number" name="product_search_limit" min="1" max="100" class="form-control"
+    <div class="col-sm-3 form-group"><label for="zenx-ae-set-product-search-limit">Product search limit</label>
+      <input type="number" id="zenx-ae-set-product-search-limit" name="product_search_limit" min="1" max="100" class="form-control"
              value="<?php echo zenx_ae_e($aeSettings['product_search_limit'] ?? $aeDefaults['product_search_limit']); ?>">
       <small>Most search results shown. Default: <?php echo zenx_ae_e($aeDefaults['product_search_limit']); ?></small></div>
-    <div class="col-sm-6 form-group"><label>Batch statuses</label>
-      <input type="text" name="batch_statuses" class="form-control"
+    <div class="col-sm-6 form-group"><label for="zenx-ae-set-batch-statuses">Batch statuses</label>
+      <input type="text" id="zenx-ae-set-batch-statuses" name="batch_statuses" class="form-control"
              value="<?php echo zenx_ae_e($aeSettings['batch_statuses'] ?? $aeDefaults['batch_statuses']); ?>">
       <small>Comma list; the first is the live/default status used by counts and the banner. Renaming a status does not rename existing batches. Default: <?php echo zenx_ae_e($aeDefaults['batch_statuses']); ?></small></div>
   </div>
-  <div class="form-group"><label>Unknown-date list hint</label>
-    <input type="text" name="unknown_list_hint" class="form-control"
+  <div class="form-group"><label for="zenx-ae-set-unknown-list-hint">Unknown-date list hint</label>
+    <input type="text" id="zenx-ae-set-unknown-list-hint" name="unknown_list_hint" class="form-control"
            value="<?php echo zenx_ae_e($aeSettings['unknown_list_hint'] ?? $aeDefaults['unknown_list_hint']); ?>">
     <small>Shown above the &ldquo;In stock, date unknown&rdquo; list. Default: <?php echo zenx_ae_e($aeDefaults['unknown_list_hint']); ?></small></div>
-  <div class="form-group"><label>Review hint</label>
-    <input type="text" name="review_hint" class="form-control"
+  <div class="form-group"><label for="zenx-ae-set-review-hint">Review hint</label>
+    <input type="text" id="zenx-ae-set-review-hint" name="review_hint" class="form-control"
            value="<?php echo zenx_ae_e($aeSettings['review_hint'] ?? $aeDefaults['review_hint']); ?>">
     <small>Finishes &ldquo;Work the list as you check packages, and &hellip;&rdquo; in How It Works. Default: <?php echo zenx_ae_e($aeDefaults['review_hint']); ?></small></div>
   <button type="submit" class="btn btn-primary">Save settings</button>
@@ -512,6 +534,7 @@ foreach ($views as $v) { ?>
 </form>
 <?php $uParams = $baseParams + ($uq !== '' ? ['zenx_uq' => $uq] : []);
 echo $pager($uParams, 'upage', $unknownPage, $totalUnknown, count($unknown)); ?>
+<div class="table-responsive">
 <table class="table table-bordered table-striped">
 <thead><tr><th>Product</th><th>Model</th><th>Stock qty</th><th></th></tr></thead>
 <tbody>
@@ -527,6 +550,7 @@ echo $pager($uParams, 'upage', $unknownPage, $totalUnknown, count($unknown)); ?>
 <?php if (!$unknown) { ?><tr><td colspan="4">No unknown-date products match.</td></tr><?php } ?>
 </tbody>
 </table>
+</div>
 <?php echo $pager($uParams, 'upage', $unknownPage, $totalUnknown, count($unknown)); ?>
 </div>
 <?php require DIR_WS_INCLUDES . 'footer.php'; ?>
