@@ -12,7 +12,30 @@ class ZenxAdhesiveExpiryManager
 
     public static function ensureSchema()
     {
+        static $done = false;
+        if ($done) return;
+        $done = true;
         global $db;
+        // Fast path: everything already exists (the usual case) - no DDL,
+        // no seed inserts on every page view.
+        try {
+            $names = [self::table(), self::settingsTable(), self::productsTable()];
+            $in = "'" . implode("','", array_map('zen_db_input', $names)) . "'";
+            $rs = $db->Execute("SELECT TABLE_NAME FROM information_schema.TABLES"
+                . " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (" . $in . ")");
+            $found = [];
+            while (!$rs->EOF) { $found[] = (string)$rs->fields['TABLE_NAME']; $rs->MoveNext(); }
+            if (count($found) === 3) {
+                $col = $db->Execute("SHOW COLUMNS FROM " . self::table() . " LIKE 'purchased_date'");
+                $sv = $db->Execute("SHOW COLUMNS FROM " . self::settingsTable() . " LIKE 'setting_value'");
+                if (!$col->EOF && !$sv->EOF
+                    && stripos((string)$sv->fields['Type'], 'varchar(255)') === false) {
+                    self::cleanStoredEntitiesOnce();
+                    return;
+                }
+            }
+        } catch (Throwable $e) {
+        }
         $db->Execute("CREATE TABLE IF NOT EXISTS " . self::table() . " (
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
             products_id INT UNSIGNED NOT NULL,
@@ -62,6 +85,66 @@ class ZenxAdhesiveExpiryManager
             updated_at DATETIME NULL,
             PRIMARY KEY (products_id)
         ) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4");
+        self::cleanStoredEntitiesOnce();
+    }
+
+    /**
+     * One-time repair (v1.0.15): earlier versions stored location/note
+     * after Zen Cart's admin filter had encoded &, quotes and angle
+     * brackets, and re-encoded them on every save, so the text grew
+     * (& -> &amp; -> &amp;amp; ...). Decode each stored value once -
+     * exactly the inverse of one filter pass - then never again.
+     * Guarded by a settings flag row.
+     */
+    private static function cleanStoredEntitiesOnce()
+    {
+        global $db;
+        try {
+            $rs = $db->Execute("SELECT setting_value FROM " . self::settingsTable()
+                . " WHERE setting_key = 'entities_cleaned_v115' LIMIT 1");
+            if (!$rs->EOF) return;
+            $rows = $db->Execute("SELECT id, location, note FROM " . self::table()
+                . " WHERE location LIKE '%&%' OR note LIKE '%&%'");
+            while (!$rows->EOF) {
+                $loc = htmlspecialchars_decode((string)$rows->fields['location'], ENT_QUOTES);
+                $note = htmlspecialchars_decode((string)$rows->fields['note'], ENT_QUOTES);
+                if ($loc !== (string)$rows->fields['location']
+                    || $note !== (string)$rows->fields['note']) {
+                    $db->Execute("UPDATE " . self::table() . " SET location = '"
+                        . zen_db_input(mb_substr($loc, 0, 120, 'UTF-8')) . "', note = '"
+                        . zen_db_input(mb_substr($note, 0, 255, 'UTF-8'))
+                        . "' WHERE id = " . (int)$rows->fields['id']);
+                }
+                $rows->MoveNext();
+            }
+            $db->Execute("INSERT IGNORE INTO " . self::settingsTable()
+                . " (setting_key, setting_value) VALUES ('entities_cleaned_v115', '1')");
+        } catch (Throwable $e) {
+        }
+    }
+
+    /** Can the signed-in admin open the tracker page? Banner/panel gate. */
+    public static function adminCanAccess()
+    {
+        if (empty($_SESSION['admin_id'])) return false;
+        if (function_exists('check_page')) {
+            try { return (bool)check_page('zenx_adhesive_expiry'); } catch (Throwable $e) {}
+        }
+        global $db;
+        try {
+            $rs = $db->Execute("SELECT a.admin_profile FROM " . TABLE_ADMIN . " a"
+                . " WHERE a.admin_id = " . (int)$_SESSION['admin_id'] . " LIMIT 1");
+            if ($rs->EOF) return false;
+            if ((int)$rs->fields['admin_profile'] === 1) return true;
+            $profiles = defined('TABLE_ADMIN_PAGES_TO_PROFILES')
+                ? TABLE_ADMIN_PAGES_TO_PROFILES : DB_PREFIX . 'admin_pages_to_profiles';
+            $rs = $db->Execute("SELECT page_key FROM " . $profiles
+                . " WHERE profile_id = " . (int)$rs->fields['admin_profile']
+                . " AND page_key = 'toolsZenxAdhesiveExpiry' LIMIT 1");
+            return !$rs->EOF;
+        } catch (Throwable $e) {
+            return false;
+        }
     }
 
     public static function productsTable()
@@ -119,10 +202,13 @@ class ZenxAdhesiveExpiryManager
             if ($k === 'product_search_limit') $v = (string)max(1, min(100, (int)$v));
             if ($k === 'batch_statuses') $v = implode(',', self::batchStatuses($v));
             if ($k === 'unknown_candidate_keywords') {
-                $v = implode(',', self::unknownKeywords($v));
+                $v = mb_substr(implode(',', self::unknownKeywords($v)), 0, 1000, 'UTF-8');
+            }
+            if ($k === 'batch_statuses') {
+                $v = mb_substr($v, 0, 1000, 'UTF-8');
             }
             if ($k === 'unknown_list_hint' || $k === 'review_hint') {
-                $v = substr($v, 0, 500);
+                $v = mb_substr($v, 0, 500, 'UTF-8');
                 if ($v === '') $v = $def;
             }
             $db->Execute("INSERT INTO " . self::settingsTable()
@@ -192,7 +278,7 @@ class ZenxAdhesiveExpiryManager
         $out = [];
         foreach (explode(',', (string)$raw) as $part) {
             $part = trim($part);
-            if ($part !== '' && !in_array($part, $out, true)) $out[] = substr($part, 0, 60);
+            if ($part !== '' && !in_array($part, $out, true)) $out[] = mb_substr($part, 0, 60, 'UTF-8');
         }
         return $out;
     }
@@ -200,6 +286,9 @@ class ZenxAdhesiveExpiryManager
     /** Due-soon window in days (alert_days setting). */
     public static function alertDays()
     {
+        if (defined('ZENX_EXPIRY_ALERT_DAYS')) {
+            return max(1, min(365, (int)ZENX_EXPIRY_ALERT_DAYS));
+        }
         $s = self::settings();
         return max(1, min(365, (int)($s['alert_days'] ?? 60)));
     }
@@ -233,7 +322,7 @@ class ZenxAdhesiveExpiryManager
         $db->Execute("INSERT INTO " . self::productsTable()
             . " (products_id, enabled, updated_by, updated_at) VALUES ("
             . (int)$pid . ", " . ($enabled ? 1 : 0) . ", '"
-            . zen_db_input((string)$admin) . "', NOW())"
+            . zen_db_input(mb_substr((string)$admin, 0, 80, 'UTF-8')) . "', NOW())"
             . " ON DUPLICATE KEY UPDATE enabled = VALUES(enabled),"
             . " updated_by = VALUES(updated_by), updated_at = NOW()");
         $db->Execute("DELETE FROM " . TABLE_DB_CACHE);
@@ -397,9 +486,17 @@ class ZenxAdhesiveExpiryManager
         if ($kw === []) return null;
         $conds = [];
         foreach ($kw as $k) {
-            $like = "'%" . zen_db_input($k) . "%'";
-            $conds[] = "pd.products_name LIKE $like";
-            $conds[] = "cd.categories_name LIKE $like";
+            // Whole-word match for single words (so "paint" does not find
+            // "painting"), allowing a simple plural; phrases match as text.
+            if (preg_match('/^[\p{L}\p{N}-]+$/u', $k)) {
+                $re = "'\\\\b" . zen_db_input(preg_quote($k, '/')) . "(s|es)?\\\\b'";
+                $conds[] = "pd.products_name REGEXP $re";
+                $conds[] = "cd.categories_name REGEXP $re";
+            } else {
+                $like = "'%" . zen_db_input($k) . "%'";
+                $conds[] = "pd.products_name LIKE $like";
+                $conds[] = "cd.categories_name LIKE $like";
+            }
         }
         $where = "p.products_status = 1 AND p.products_quantity > 0
                   AND " . self::notDisabledSql('p') . "
@@ -487,16 +584,16 @@ class ZenxAdhesiveExpiryManager
         $id = (int)($data['id'] ?? 0);
         $fields = [
             'products_id' => (int)$data['products_id'],
-            'batch_qty' => (int)$data['batch_qty'],
+            'batch_qty' => max(0, min(2147483647, (int)$data['batch_qty'])),
             'expiry_date' => $data['expiry_date'],
-            'expiry_label' => (string)$data['expiry_label'],
-            'location' => (string)$data['location'],
-            'note' => (string)$data['note'],
+            'expiry_label' => mb_substr((string)$data['expiry_label'], 0, 20, 'UTF-8'),
+            'location' => mb_substr((string)$data['location'], 0, 120, 'UTF-8'),
+            'note' => mb_substr((string)$data['note'], 0, 255, 'UTF-8'),
             'received_date' => $data['received_date'] ?? null,
             'purchased_date' => $data['purchased_date'] ?? null,
             'status' => in_array($data['status'] ?? '', self::batchStatuses(), true)
                 ? $data['status'] : self::activeStatus(),
-            'updated_by' => (string)$admin,
+            'updated_by' => mb_substr((string)$admin, 0, 80, 'UTF-8'),
         ];
         $set = [];
         foreach ($fields as $k => $v) {
@@ -510,7 +607,7 @@ class ZenxAdhesiveExpiryManager
             return $id;
         }
         $db->Execute("INSERT INTO " . self::table() . " SET " . implode(', ', $set)
-            . ", created_by = '" . zen_db_input((string)$admin) . "', created_at = NOW(), updated_at = NOW()");
+            . ", created_by = '" . zen_db_input(mb_substr((string)$admin, 0, 80, 'UTF-8')) . "', created_at = NOW(), updated_at = NOW()");
         $newId = (int)$db->Insert_ID();
         $db->Execute("DELETE FROM " . TABLE_DB_CACHE);
         return $newId;

@@ -144,7 +144,15 @@ class ScriptedInstaller extends ScriptedInstallBase
 
     protected function executeUninstall()
     {
-        // Keep batch data on uninstall.
+        // Keep the plugin's data tables on uninstall (documented in
+        // INSTRUCTIONS.md with how to drop them), but remove every
+        // admin-profile grant for its page, not just the page itself.
+        global $db;
+        $profilesTable = defined('TABLE_ADMIN_PAGES_TO_PROFILES')
+            ? TABLE_ADMIN_PAGES_TO_PROFILES
+            : (defined('DB_PREFIX') ? DB_PREFIX : '') . 'admin_pages_to_profiles';
+        $db->Execute("DELETE FROM `" . $profilesTable
+            . "` WHERE page_key = 'toolsZenxAdhesiveExpiry'");
         zen_deregister_admin_pages(['toolsZenxAdhesiveExpiry']);
         parent::executeUninstall();
     }

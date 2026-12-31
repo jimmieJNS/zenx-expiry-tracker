@@ -18,11 +18,42 @@ class zcObserverZenxAdhesiveExpiry extends base
     }
 
 
+    /** Only admins whose profile may open the tracker page see the
+     *  banner or the product-page panel. */
+    private function canAccess()
+    {
+        static $ok = null;
+        if ($ok !== null) return $ok;
+        $ok = false;
+        if (empty($_SESSION['admin_id'])) return $ok;
+        if (function_exists('check_page')) {
+            try { $ok = (bool)check_page('zenx_adhesive_expiry'); return $ok; }
+            catch (Throwable $e) {}
+        }
+        global $db;
+        try {
+            $rs = $db->Execute("SELECT admin_profile FROM " . TABLE_ADMIN
+                . " WHERE admin_id = " . (int)$_SESSION['admin_id'] . " LIMIT 1");
+            if ($rs->EOF) return $ok;
+            if ((int)$rs->fields['admin_profile'] === 1) { $ok = true; return $ok; }
+            $profiles = defined('TABLE_ADMIN_PAGES_TO_PROFILES')
+                ? TABLE_ADMIN_PAGES_TO_PROFILES
+                : (defined('DB_PREFIX') ? DB_PREFIX : '') . 'admin_pages_to_profiles';
+            $rs = $db->Execute("SELECT page_key FROM " . $profiles
+                . " WHERE profile_id = " . (int)$rs->fields['admin_profile']
+                . " AND page_key = 'toolsZenxAdhesiveExpiry' LIMIT 1");
+            $ok = !$rs->EOF;
+        } catch (Throwable $e) {
+        }
+        return $ok;
+    }
+
     /** v1.0.9: admin alert banner — expired / due-soon batches. Admin only. */
     private function alertBanner()
     {
         if (empty($_SESSION['admin_id'])) return;
-        if (($_GET['cmd'] ?? '') === 'zenx_adhesive_expiry') return;
+        if (!$this->canAccess()) return;
+        if (is_string($_GET['cmd'] ?? null) && $_GET['cmd'] === 'zenx_adhesive_expiry') return;
         if (defined('ZENX_EXPIRY_ALERT_BANNER') && !ZENX_EXPIRY_ALERT_BANNER) return;
         $bs = $this->bannerSettings();
         if (($bs['alert_banner_enabled'] ?? '1') !== '1') return; // banner off in Settings; batches unchanged
@@ -59,7 +90,10 @@ class zcObserverZenxAdhesiveExpiry extends base
             if ($expired > 0) $parts[] = $expired . ' expired batch' . ($expired === 1 ? '' : 'es');
             if ($due > 0) $parts[] = $due . ' due within ' . $days . ' days';
             $label = trim((string)($soonest['products_model'] ?? '')) !== ''
-                ? (string)$soonest['products_model'] : (string)($soonest['products_name'] ?? '');
+                ? (string)$soonest['products_model']
+                : (trim((string)($soonest['products_name'] ?? '')) !== ''
+                    ? (string)$soonest['products_name']
+                    : '(deleted product, batch #' . (int)$soonest['id'] . ')');
             $when = (int)$soonest['days_left'] < 0
                 ? 'expired ' . date('M j, Y', strtotime((string)$soonest['expiry_date']))
                 : 'expires ' . date('M j, Y', strtotime((string)$soonest['expiry_date']))
@@ -87,10 +121,12 @@ class zcObserverZenxAdhesiveExpiry extends base
     public function updateNotifyAdminFooterEnd(&$callingClass, $notifier)
     {
         $this->alertBanner();
-        if (($_GET['cmd'] ?? '') !== 'product') {
+        if (!is_string($_GET['cmd'] ?? null) || $_GET['cmd'] !== 'product') {
             return;
         }
-        $pid = max(0, (int)($_GET['pID'] ?? $_GET['products_id'] ?? 0));
+        if (!$this->canAccess()) return;
+        $pidRaw = $_GET['pID'] ?? $_GET['products_id'] ?? 0;
+        $pid = is_scalar($pidRaw) ? max(0, (int)$pidRaw) : 0;
         $cfg = [
             'statuses' => $this->batchStatuses(),
             'pid' => $pid,
@@ -149,26 +185,29 @@ class zcObserverZenxAdhesiveExpiry extends base
     return fetch(cfg.endpoint,{method:'POST',body:fd,credentials:'same-origin'})
       .then(function(r){return r.json();});
   }
-  function field(label,name,value,type,ph){
-    return '<div class="zx-exp-field"><label>'+label+'</label>'
-      +'<input class="form-control" type="'+(type||'text')+'" name="'+name+'" value="'
-      +esc(value)+'" placeholder="'+esc(ph||'')+'"></div>';
+  function field(label,name,value,type,ph,attrs,rowId){
+    var id='zx-exp-'+(rowId||0)+'-'+name;
+    return '<div class="zx-exp-field"><label for="'+id+'">'+label+'</label>'
+      +'<input id="'+id+'" class="form-control" type="'+(type||'text')+'" name="'+name+'" value="'
+      +esc(value)+'" placeholder="'+esc(ph||'')+'"'+(attrs||'')+'></div>';
   }
   function rowHtml(b){
-    var expiry=b&&b.expiry_date?String(b.expiry_date).slice(0,7):'';
+    var expiry=b?((b.expiry_label&&String(b.expiry_label)!=='')?String(b.expiry_label)
+      :(b.expiry_date?String(b.expiry_date):'')):'';
     var statuses=(cfg.statuses&&cfg.statuses.length)?cfg.statuses:['active','used','discarded'];
     var status=b?b.status:statuses[0];
     var opts=statuses.map(function(s){
       return '<option value="'+s+'"'+(status===s?' selected':'')+'>'
         +s.charAt(0).toUpperCase()+s.slice(1)+'</option>';}).join('');
-    return '<div class="zx-exp-row" data-id="'+(b?b.id:0)+'">'
-      +field('Batch qty','batch_qty',b?b.batch_qty:'','number','0')
-      +field('Use-by (month or date)','expiry',expiry,'text','2026-07 or 2026-07-31')
-      +field('Location','location',b?b.location:'','text','Stockroom / shelf')
-      +field('Purchased on','purchased_date',b&&b.purchased_date?b.purchased_date:'','date','')
-      +field('Received','received_date',b&&b.received_date?b.received_date:'','date','')
-      +'<div class="zx-exp-field"><label>Status</label><select class="form-control" name="status">'+opts+'</select></div>'
-      +field('Note','note',b?b.note:'','text','')
+    var rid=b?b.id:0;
+    return '<div class="zx-exp-row" data-id="'+rid+'">'
+      +field('Batch qty (whole number)','batch_qty',b?b.batch_qty:'','number','0',' min="0" max="2147483647" step="1"',rid)
+      +field('Use-by (month or date)','expiry',expiry,'text','2026-07 or 2026-07-31','',rid)
+      +field('Location','location',b?b.location:'','text','Stockroom / shelf',' maxlength="120"',rid)
+      +field('Purchased on','purchased_date',b&&b.purchased_date?b.purchased_date:'','date','','',rid)
+      +field('Received','received_date',b&&b.received_date?b.received_date:'','date','','',rid)
+      +'<div class="zx-exp-field"><label for="zx-exp-'+rid+'-status">Status</label><select id="zx-exp-'+rid+'-status" class="form-control" name="status">'+opts+'</select></div>'
+      +field('Note','note',b?b.note:'','text','',' maxlength="255"',rid)
       +'<button type="button" class="btn btn-primary zx-exp-save">'+(b?'Save batch':'Add batch')+'</button>'
       +(b?'<button type="button" class="btn btn-danger zx-exp-del">Delete</button>':'')
       +'</div>';
@@ -184,6 +223,12 @@ class zcObserverZenxAdhesiveExpiry extends base
     html+='<h4>Add a batch</h4>'+rowHtml(null);
     body.innerHTML=html;
     body.querySelectorAll('.zx-exp-row').forEach(function(row){
+      row.addEventListener('keydown',function(ev){
+        if(ev.key==='Enter'&&ev.target&&ev.target.tagName==='INPUT'){
+          ev.preventDefault();
+          row.querySelector('.zx-exp-save').click();
+        }
+      });
       row.querySelector('.zx-exp-save').addEventListener('click',function(){
         var data={zenx_ae_action:'save',id:row.getAttribute('data-id')};
         row.querySelectorAll('input,select').forEach(function(f){data[f.name]=f.value;});
@@ -271,10 +316,12 @@ JS;
         $db->Execute("CREATE TABLE IF NOT EXISTS " . $this->snoozeTable() . " (admin_id int NOT NULL, alert_key int NOT NULL, snooze_until date NOT NULL, date_created datetime NOT NULL, PRIMARY KEY (admin_id, alert_key)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb4");
     }
     private function handleSnooze() {
-        if (($_POST['zenx_snooze_plugin'] ?? '') !== 'expiry') return;
+        if (!is_string($_POST['zenx_snooze_plugin'] ?? null)
+            || $_POST['zenx_snooze_plugin'] !== 'expiry') return;
         header('Content-Type: application/json');
-        $days = (int)($_POST['zenx_snooze_days'] ?? 0);
-        $token = (string)($_POST['securityToken'] ?? '');
+        $daysRaw = $_POST['zenx_snooze_days'] ?? 0;
+        $days = is_scalar($daysRaw) ? (int)$daysRaw : 0;
+        $token = is_string($_POST['securityToken'] ?? null) ? $_POST['securityToken'] : '';
         if (empty($_SESSION['admin_id']) || !in_array($days, $this->snoozeDayChoices(), true)
             || empty($_SESSION['securityToken']) || !hash_equals((string)$_SESSION['securityToken'], $token)) {
             echo json_encode(['ok'=>false]); exit;
@@ -282,7 +329,8 @@ JS;
         global $db;
         try {
             $this->ensureSnoozeTable();
-            $keys = array_filter(array_map('intval', explode(',', (string)($_POST['zenx_snooze_keys'] ?? ''))));
+            $keysRaw = is_string($_POST['zenx_snooze_keys'] ?? null) ? $_POST['zenx_snooze_keys'] : '';
+            $keys = array_filter(array_map('intval', explode(',', $keysRaw)));
             foreach ($keys as $k) {
                 $db->Execute("REPLACE INTO " . $this->snoozeTable()
                     . " (admin_id, alert_key, snooze_until, date_created) VALUES ("

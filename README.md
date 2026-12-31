@@ -16,7 +16,60 @@ GPL-2.0-or-later. See INSTRUCTIONS.md.
 
 ## Upgrading from v1.0.1 or earlier (plugin renamed in v1.0.2)
 
-Copy the `ZenxAdhesiveExpiry` folder into `zc_plugins/`, then install **zenX Expiry Tracker** v1.0.14 from Admin > Plugins > Plugin Manager. Do not uninstall the old plugin first. The installer migrates the old registration, admin page and profile grants; configuration keys, settings and data are unchanged. Once v1.0.14 shows installed and enabled, delete the old plugin folder from `zc_plugins/`.
+Copy the `ZenxAdhesiveExpiry` folder into `zc_plugins/`, then install **zenX Expiry Tracker** v1.0.15 from Admin > Plugins > Plugin Manager. Do not uninstall the old plugin first. The installer migrates the old registration, admin page and profile grants; configuration keys, settings and data are unchanged. Once v1.0.15 shows installed and enabled, delete the old plugin folder from `zc_plugins/`.
+
+## v1.0.15 (2026-12-30)
+
+Review fixes. **Please check your use-by dates after upgrading:** in
+earlier versions, opening a batch to edit it and saving — even with
+nothing changed — moved a full date (for example 2026-12-15) to the
+last day of that month, so an expired batch could stop showing as
+expired. Dates already changed that way cannot be recovered
+automatically. From v1.0.15 the edit form shows exactly what was
+entered and saving it unchanged changes nothing.
+
+- Notes and locations containing `&` or quotes no longer gain extra
+  characters (`&amp;`, `&amp;amp;`, ...) on every save. Text already
+  stored with those extra characters is cleaned once, automatically,
+  on upgrade.
+- A long note or location with accented letters, a very large batch
+  quantity, or a fractional quantity (batch quantity is a **whole
+  number**) now gets a plain message instead of a database error.
+- A form field sent as a list instead of text no longer logs PHP
+  warnings.
+- Uninstalling now removes the admin-profile grants for the tracker
+  page. The data tables kept are named under Uninstall below.
+- Saving in the product-page panel no longer queues "Batch saved"
+  messages for the next admin page.
+- The alert banner and the product-page panel only appear for admins
+  whose profile may open Catalog > zenX Expiry Tracker.
+- A batch whose product was deleted is named as a deleted product in
+  the list and banner, and can still be edited or deleted.
+- Product search and the list filters handle `&` and accented letters.
+- Pressing Enter in a panel field saves that batch instead of
+  submitting the product form.
+- Unknown-date candidate keywords match whole words (allowing a
+  simple plural), so `paint` no longer finds "painting". The keyword
+  list is a setting — put your own language's words in it.
+
+## Uninstall
+
+Admin > Modules > Plugin Manager > uninstall **zenX Expiry Tracker**.
+That removes the Catalog menu page and every admin profile's grant
+for it. It deliberately **keeps the plugin's four data tables** (your
+batch records, per-product on/off switches, settings and banner
+snoozes), so reinstalling later picks everything back up:
+
+- `<prefix>zenx_adhesive_expiry_batches`
+- `<prefix>zenx_adhesive_expiry_products`
+- `<prefix>zenx_adhesive_expiry_settings`
+- `<prefix>zenx_expiry_alert_snoozes`
+
+`<prefix>` is your store's table prefix (often empty). To remove the
+data for good, back up first, then drop those four tables, for
+example in phpMyAdmin or with SQL:
+`DROP TABLE zenx_adhesive_expiry_batches, zenx_adhesive_expiry_products, zenx_adhesive_expiry_settings, zenx_expiry_alert_snoozes;`
+(adding your prefix to each name if your store uses one).
 
 ## v1.0.4 (2026-12-21)
 
@@ -56,7 +109,7 @@ Banner settings on the tracker page: **Show banner** on/off (off = don't show th
 
 Snooze timer on the alert banner: **Remind me in 5 / 10 / 15 / 20 / 25 days** hides the shown alert(s) for your admin account until that date, then it returns. Other alerts still show. The **× Remind me next time** button still hides it for that page view only. Snoozing changes nothing underneath.
 
-## v1.0.10 (2026-12-30)
+## v1.0.8 (2026-12-30)
 
 - **Purchased on** date on every batch — the date the shop bought it, kept
   separate from the received date. It shows in the tracker list and can be
@@ -69,3 +122,13 @@ Snooze timer on the alert banner: **Remind me in 5 / 10 / 15 / 20 / 25 days** hi
 When any active batch is expired or due within the alert window (60 days by default), every admin page shows an inline banner at the top: red for expired, amber for due soon, naming the soonest batch and linking to Catalog > zenX Expiry Tracker. Admin only — customers never see it. Banner on/off, Remind-me-in day choices and the due-soon window are settings on the tracker page (Banner settings). The legacy constants `ZENX_EXPIRY_ALERT_DAYS` / `ZENX_EXPIRY_ALERT_BANNER`, if defined, still override.
 
 The banner has an **× Remind me next time** button: it hides the banner for that page view only so it never covers your work. It comes back on your next admin visit until the batches are dealt with — dismissing it does not clear anything.
+
+The banner on/off, Remind-me-in choices and due-soon window are
+settings on the tracker page — that is the normal way to change them.
+Two legacy constants still override the settings if defined:
+`ZENX_EXPIRY_ALERT_BANNER` (false = never show the banner) and
+`ZENX_EXPIRY_ALERT_DAYS` (due-soon window in days; the tracker page
+and counts follow it too). To use them, create a file such as
+`admin/includes/extra_datafiles/zenx_expiry_overrides.php` in your
+admin folder containing, for example:
+`<?php define('ZENX_EXPIRY_ALERT_DAYS', 90);`
