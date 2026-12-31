@@ -56,7 +56,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'alert_snooze_days' => (string)($_POST['alert_snooze_days'] ?? ''),
             'alert_days' => (string)($_POST['alert_days'] ?? '60'),
             'unknown_candidate_keywords' => (string)($_POST['unknown_candidate_keywords'] ?? ''),
-            'unknown_candidate_limit' => (string)($_POST['unknown_candidate_limit'] ?? '200'),
+            'list_per_page' => (string)($_POST['list_per_page'] ?? '25'),
             'product_search_limit' => (string)($_POST['product_search_limit'] ?? '20'),
             'batch_statuses' => (string)($_POST['batch_statuses'] ?? ''),
             'unknown_list_hint' => (string)($_POST['unknown_list_hint'] ?? ''),
@@ -132,12 +132,68 @@ $aeDefaults = ZenxAdhesiveExpiryManager::defaults();
 $batchStatuses = ZenxAdhesiveExpiryManager::batchStatuses();
 $activeStatus = $batchStatuses[0];
 $alertDays = ZenxAdhesiveExpiryManager::alertDays();
+// Working list = active batches, soonest expiry first. Used / discarded
+// (archived) batches sit on their own tabs; every list pages through all
+// matching batches, nothing is deleted.
 $statusRaw = (string)($_GET['status'] ?? $activeStatus);
-$status = in_array($statusRaw, array_merge($batchStatuses, ['all']), true) ? $statusRaw : $activeStatus;
+$views = array_merge([$activeStatus, 'expired', 'due_soon'],
+    array_slice($batchStatuses, 1), ['archived', 'all']);
+$status = in_array($statusRaw, $views, true) ? $statusRaw : $activeStatus;
 $q = trim((string)($_GET['q'] ?? ''));
+$validDate = static fn($v) => is_string($v) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $v)
+    && checkdate((int)substr($v, 5, 2), (int)substr($v, 8, 2), (int)substr($v, 0, 4)) ? $v : '';
+$fromDate = $validDate($_GET['from'] ?? '');
+$toDate = $validDate($_GET['to'] ?? '');
+$perPageSetting = ZenxAdhesiveExpiryManager::listPerPage();
+$perPage = in_array((int)($_GET['per_page'] ?? 0), [10, 25, 50, 100], true)
+    ? (int)$_GET['per_page'] : $perPageSetting;
 $counts = ZenxAdhesiveExpiryManager::counts();
-$batches = ZenxAdhesiveExpiryManager::batches($status, $q);
-$unknown = ZenxAdhesiveExpiryManager::unknownCandidates();
+$viewCounts = [
+    $activeStatus => $counts['active'],
+    'expired' => $counts['expired'],
+    'due_soon' => $counts['due_soon'],
+    'archived' => $counts['archived'],
+    'all' => $counts['all'],
+];
+foreach ($batchStatuses as $bs) $viewCounts[$bs] = $counts['by_status'][$bs] ?? 0;
+$listOpts = ['from' => $fromDate, 'to' => $toDate];
+$totalBatches = ZenxAdhesiveExpiryManager::batchesCount($status, $q, $listOpts);
+$batchPage = min(max(1, (int)($_GET['page'] ?? 1)),
+    max(1, (int)ceil($totalBatches / $perPage)));
+$batches = ZenxAdhesiveExpiryManager::batches($status, $q,
+    $listOpts + ['per' => $perPage, 'offset' => ($batchPage - 1) * $perPage]);
+$uq = trim((string)($_GET['uq'] ?? ''));
+$totalUnknown = ZenxAdhesiveExpiryManager::unknownCount($uq);
+$unknownPage = min(max(1, (int)($_GET['upage'] ?? 1)),
+    max(1, (int)ceil($totalUnknown / $perPage)));
+$unknown = ZenxAdhesiveExpiryManager::unknownCandidates(
+    $perPage, ($unknownPage - 1) * $perPage, $uq);
+$baseParams = ['status' => $status];
+if ($q !== '') $baseParams['q'] = $q;
+if ($fromDate !== '') $baseParams['from'] = $fromDate;
+if ($toDate !== '') $baseParams['to'] = $toDate;
+if (isset($_GET['per_page'])) $baseParams['per_page'] = $perPage;
+$pager = static function (array $params, string $pageKey, int $cur, int $total, int $shown)
+    use ($perPage): string {
+    $pages = max(1, (int)ceil($total / $perPage));
+    $from = $total === 0 ? 0 : ($cur - 1) * $perPage + 1;
+    $to = $total === 0 ? 0 : $from + $shown - 1;
+    $html = '<nav class="zenx-ae-pager" aria-label="List pages"><span>Showing '
+        . $from . '&ndash;' . $to . ' of ' . $total . ' &middot; Page '
+        . $cur . ' of ' . $pages . '</span> ';
+    $link = static function (int $p, string $label, bool $current = false)
+        use ($params, $pageKey): string {
+        if ($current) return '<strong aria-current="page">' . zenx_ae_e($label) . '</strong> ';
+        return '<a href="' . zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY,
+            http_build_query($params + [$pageKey => $p])) . '">'
+            . zenx_ae_e($label) . '</a> ';
+    };
+    if ($cur > 1) $html .= $link($cur - 1, '‹ Prev');
+    $lo = max(1, min($cur - 2, $pages - 4));
+    for ($p = $lo; $p <= min($pages, $lo + 4); $p++) $html .= $link($p, (string)$p, $p === $cur);
+    if ($cur < $pages) $html .= $link($cur + 1, 'Next ›');
+    return $html . '</nav>';
+};
 $today = date('Y-m-d');
 $dueSoon = date('Y-m-d', strtotime('+' . $alertDays . ' days'));
 
@@ -160,6 +216,12 @@ if (!empty($_GET['pq'])) $searchResults = ZenxAdhesiveExpiryManager::searchProdu
 .zenx-ae-cards{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
 .zenx-ae-card{border:1px solid #ccc;border-radius:8px;padding:10px 16px;min-width:140px}
 .zenx-ae-card b{font-size:22px;display:block}
+a.zenx-ae-card{text-decoration:none;color:inherit}
+.zenx-ae-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.zenx-ae-tabs a{padding:8px 16px;border:1px solid #888;border-radius:999px;text-decoration:none;font-weight:600}
+.zenx-ae-tabs a.active{outline:2px solid currentColor}
+.zenx-ae-pager{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin:.75rem 0}
+.zenx-ae-pager a{padding:.35rem .7rem;border:1px solid #888;border-radius:.5rem;text-decoration:none}
 .zxmg-help{border:1px solid #dbe3ec;border-radius:12px;background:#fff;color:#1c2733;padding:12px 16px;margin:14px 0}
 .zxmg-help>summary{cursor:pointer;font-weight:700;font-size:16px;list-style:none}
 .zxmg-help>summary::-webkit-details-marker{display:none}
@@ -200,23 +262,47 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
 </div></details>
 
 <div class="zenx-ae-cards">
-  <div class="zenx-ae-card"><b><?php echo $counts['expired']; ?></b>Expired batches</div>
-  <div class="zenx-ae-card"><b><?php echo $counts['due_soon']; ?></b>Due within <?php echo $alertDays; ?> days</div>
-  <div class="zenx-ae-card"><b><?php echo $counts['active']; ?></b><?php echo zenx_ae_e(ucfirst($activeStatus)); ?> batches</div>
-  <div class="zenx-ae-card"><b><?php echo count($unknown); ?></b>In-stock, date unknown</div>
+  <a class="zenx-ae-card" href="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY, 'status=expired'); ?>"><b><?php echo $counts['expired']; ?></b>Expired batches</a>
+  <a class="zenx-ae-card" href="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY, 'status=due_soon'); ?>"><b><?php echo $counts['due_soon']; ?></b>Due within <?php echo $alertDays; ?> days</a>
+  <a class="zenx-ae-card" href="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY, 'status=' . $activeStatus); ?>"><b><?php echo $counts['active']; ?></b><?php echo zenx_ae_e(ucfirst($activeStatus)); ?> batches</a>
+  <a class="zenx-ae-card" href="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY, 'status=archived'); ?>"><b><?php echo $counts['archived']; ?></b>Archived (used / discarded)</a>
+  <div class="zenx-ae-card"><b><?php echo $totalUnknown; ?></b>In-stock, date unknown</div>
 </div>
+<nav class="zenx-ae-tabs" aria-label="Batch lists">
+<?php
+$viewLabels = [$activeStatus => ucfirst($activeStatus), 'expired' => 'Expired',
+    'due_soon' => 'Due within ' . $alertDays . ' days', 'archived' => 'Archived', 'all' => 'All'];
+foreach (array_slice($batchStatuses, 1) as $bs) $viewLabels[$bs] = ucfirst($bs);
+foreach ($views as $v) { ?>
+  <a class="<?php echo $status === $v ? 'active' : ''; ?>"
+     href="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY,
+        http_build_query(['status' => $v] + array_diff_key($baseParams, ['status' => 1]))); ?>"><?php
+     echo zenx_ae_e($viewLabels[$v] ?? ucfirst($v)); ?> (<?php echo (int)($viewCounts[$v] ?? 0); ?>)</a>
+<?php } ?>
+</nav>
 
 <form method="get" action="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY); ?>" class="form-inline" style="margin-bottom:12px">
   <input type="hidden" name="cmd" value="<?php echo FILENAME_ZENX_ADHESIVE_EXPIRY; ?>">
   <label>Show
     <select name="status" class="form-control">
-      <?php foreach (array_merge($batchStatuses, ['all']) as $s) { ?>
-      <option value="<?php echo $s; ?>"<?php echo $status === $s ? ' selected' : ''; ?>><?php echo ucfirst($s); ?></option>
+      <?php foreach ($views as $s) { ?>
+      <option value="<?php echo zenx_ae_e($s); ?>"<?php echo $status === $s ? ' selected' : ''; ?>><?php
+        echo zenx_ae_e($viewLabels[$s] ?? ucfirst($s)); ?> (<?php echo (int)($viewCounts[$s] ?? 0); ?>)</option>
       <?php } ?>
     </select></label>
-  <input type="text" name="q" value="<?php echo zenx_ae_e($q); ?>" placeholder="Filter model / name / location" class="form-control">
+  <input type="text" name="q" value="<?php echo zenx_ae_e($q); ?>" placeholder="Search model / name / location / note" class="form-control">
+  <label>Expiry from <input type="date" name="from" value="<?php echo zenx_ae_e($fromDate); ?>" class="form-control"></label>
+  <label>to <input type="date" name="to" value="<?php echo zenx_ae_e($toDate); ?>" class="form-control"></label>
+  <label>Per page
+    <select name="per_page" class="form-control">
+      <?php foreach (array_unique([$perPageSetting, 10, 25, 50, 100]) as $n) { ?>
+      <option value="<?php echo (int)$n; ?>"<?php echo $perPage === (int)$n ? ' selected' : ''; ?>><?php echo (int)$n; ?></option>
+      <?php } ?>
+    </select></label>
   <button type="submit" class="btn btn-default">Filter</button>
+  <a class="btn btn-default" href="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY); ?>">Clear</a>
 </form>
+<?php echo $pager($baseParams, 'page', $batchPage, $totalBatches, count($batches)); ?>
 
 <table class="table table-bordered table-striped">
 <thead><tr>
@@ -225,7 +311,7 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
 </tr></thead>
 <tbody>
 <?php if (!$batches) { ?>
-<tr><td colspan="11">No batches recorded<?php echo $status !== 'all' ? ' with status ' . zenx_ae_e($status) : ''; ?>.</td></tr>
+<tr><td colspan="11">No batches match this list<?php echo $q !== '' || $fromDate !== '' || $toDate !== '' ? ' and filter' : ''; ?>.</td></tr>
 <?php } ?>
 <?php foreach ($batches as $b) {
     $cls = '';
@@ -263,6 +349,7 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
 <?php } ?>
 </tbody>
 </table>
+<?php echo $pager($baseParams, 'page', $batchPage, $totalBatches, count($batches)); ?>
 
 <h2><?php echo $edit ? 'Edit batch #' . (int)$edit['id'] : 'Add a batch'; ?></h2>
 <form method="get" action="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY); ?>" class="form-inline" style="margin-bottom:8px">
@@ -349,10 +436,10 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
     <textarea name="unknown_candidate_keywords" class="form-control" rows="3"><?php echo zenx_ae_e($aeSettings['unknown_candidate_keywords'] ?? $aeDefaults['unknown_candidate_keywords']); ?></textarea>
     <small>Comma list matched on product and category names for the &ldquo;In stock, date unknown&rdquo; list. Blank = no candidate list. Default: <?php echo zenx_ae_e($aeDefaults['unknown_candidate_keywords']); ?></small></div>
   <div class="row">
-    <div class="col-sm-3 form-group"><label>Unknown-date list limit</label>
-      <input type="number" name="unknown_candidate_limit" min="1" max="1000" class="form-control"
-             value="<?php echo zenx_ae_e($aeSettings['unknown_candidate_limit'] ?? $aeDefaults['unknown_candidate_limit']); ?>">
-      <small>Most candidates shown. Default: <?php echo zenx_ae_e($aeDefaults['unknown_candidate_limit']); ?></small></div>
+    <div class="col-sm-3 form-group"><label>List rows per page</label>
+      <input type="number" name="list_per_page" min="5" max="200" class="form-control"
+             value="<?php echo zenx_ae_e($aeSettings['list_per_page'] ?? $aeDefaults['list_per_page']); ?>">
+      <small>Batches and unknown-date candidates per page; both lists page through everything. Default: <?php echo zenx_ae_e($aeDefaults['list_per_page']); ?></small></div>
     <div class="col-sm-3 form-group"><label>Product search limit</label>
       <input type="number" name="product_search_limit" min="1" max="100" class="form-control"
              value="<?php echo zenx_ae_e($aeSettings['product_search_limit'] ?? $aeDefaults['product_search_limit']); ?>">
@@ -373,9 +460,18 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
   <button type="submit" class="btn btn-primary">Save settings</button>
 </form>
 
-<h2 style="margin-top:28px">In stock, date unknown (<?php echo count($unknown); ?>)</h2>
+<h2 style="margin-top:28px">In stock, date unknown (<?php echo (int)$totalUnknown; ?>)</h2>
 <p>Expiry-sensitive products with stock on hand and no <?php echo zenx_ae_e($activeStatus); ?> batch record.
 <?php echo zenx_ae_e($aeSettings['unknown_list_hint'] ?? $aeDefaults['unknown_list_hint']); ?></p>
+<form method="get" action="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY); ?>" class="form-inline" style="margin-bottom:12px">
+  <input type="hidden" name="cmd" value="<?php echo FILENAME_ZENX_ADHESIVE_EXPIRY; ?>">
+  <?php foreach ($baseParams as $k => $v) { ?><input type="hidden" name="<?php echo zenx_ae_e($k); ?>" value="<?php echo zenx_ae_e($v); ?>"><?php } ?>
+  <input type="text" name="uq" value="<?php echo zenx_ae_e($uq); ?>" placeholder="Search unknown-date products" class="form-control">
+  <button type="submit" class="btn btn-default">Search</button>
+  <?php if ($uq !== '') { ?><a class="btn btn-default" href="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY, http_build_query($baseParams)); ?>">Clear</a><?php } ?>
+</form>
+<?php $uParams = $baseParams + ($uq !== '' ? ['uq' => $uq] : []);
+echo $pager($uParams, 'upage', $unknownPage, $totalUnknown, count($unknown)); ?>
 <table class="table table-bordered table-striped">
 <thead><tr><th>Product</th><th>Model</th><th>Stock qty</th><th></th></tr></thead>
 <tbody>
@@ -388,8 +484,10 @@ A batch is only part of a product's stock &mdash; the rest may have a different 
          href="<?php echo zen_href_link(FILENAME_ZENX_ADHESIVE_EXPIRY, 'add_pid=' . (int)$u['products_id']); ?>">Record date</a></td>
 </tr>
 <?php } ?>
+<?php if (!$unknown) { ?><tr><td colspan="4">No unknown-date products match.</td></tr><?php } ?>
 </tbody>
 </table>
+<?php echo $pager($uParams, 'upage', $unknownPage, $totalUnknown, count($unknown)); ?>
 </div>
 <?php require DIR_WS_INCLUDES . 'footer.php'; ?>
 </body>

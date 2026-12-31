@@ -81,7 +81,7 @@ class ZenxAdhesiveExpiryManager
             'alert_snooze_days' => '5,10,15,20,25', // Remind-me-in choices (days)
             'alert_days' => '60',             // due-soon window (banner, counts, tracker page)
             'unknown_candidate_keywords' => 'expires,use-by,best by,perishable,food,medicine,vitamin,supplement,battery,paint,chemical,cleaner,primer,adhesive,sealant',
-            'unknown_candidate_limit' => '200',
+            'list_per_page' => '25',          // batches / unknown-date rows per admin page
             'product_search_limit' => '20',
             'batch_statuses' => 'active,used,discarded', // first = live/default status
             'unknown_list_hint' => 'Check the date on the package and click to record it. Nothing here is assumed expired.',
@@ -115,7 +115,7 @@ class ZenxAdhesiveExpiryManager
             if ($k === 'alert_banner_enabled') $v = ($v === '1') ? '1' : '0';
             if ($k === 'alert_snooze_days') $v = implode(',', self::snoozeDayChoices($v));
             if ($k === 'alert_days') $v = (string)max(1, min(365, (int)$v));
-            if ($k === 'unknown_candidate_limit') $v = (string)max(1, min(1000, (int)$v));
+            if ($k === 'list_per_page') $v = (string)max(5, min(200, (int)$v));
             if ($k === 'product_search_limit') $v = (string)max(1, min(100, (int)$v));
             if ($k === 'batch_statuses') $v = implode(',', self::batchStatuses($v));
             if ($k === 'unknown_candidate_keywords') {
@@ -204,6 +204,13 @@ class ZenxAdhesiveExpiryManager
         return max(1, min(365, (int)($s['alert_days'] ?? 60)));
     }
 
+    /** Admin list rows per page (list_per_page setting, default 25). */
+    public static function listPerPage()
+    {
+        $s = self::settings();
+        return max(5, min(200, (int)($s['list_per_page'] ?? 25)));
+    }
+
 
 
     /** Per-product opt-in (v1.0.6). No row yet = on only when batches exist. */
@@ -272,27 +279,78 @@ class ZenxAdhesiveExpiryManager
         return null;
     }
 
-    public static function batches($status = null, $q = '')
+    /**
+     * WHERE parts for a batch list view. $status is a batch status, or
+     * 'archived' (every non-active status: used / discarded / ...),
+     * 'expired' / 'due_soon' (active batches by date), or 'all'.
+     * $opts: from/to expiry-date range (YYYY-MM-DD).
+     */
+    private static function batchWhere($status, $q, array $opts)
+    {
+        $active = zen_db_input(self::activeStatus());
+        $where = [self::notDisabledSql('b')];
+        if ($status === 'archived') {
+            $where[] = "b.status <> '" . $active . "'";
+        } elseif ($status === 'expired') {
+            $where[] = "b.status = '" . $active . "' AND b.expiry_date IS NOT NULL AND b.expiry_date < CURDATE()";
+        } elseif ($status === 'due_soon') {
+            $where[] = "b.status = '" . $active . "' AND b.expiry_date >= CURDATE()"
+                . " AND b.expiry_date <= DATE_ADD(CURDATE(), INTERVAL " . self::alertDays() . " DAY)";
+        } elseif ($status !== 'all') {
+            $where[] = "b.status = '" . zen_db_input($status) . "'";
+        }
+        if ($q !== '') {
+            $like = "'%" . zen_db_input($q) . "%'";
+            $where[] = "(p.products_model LIKE $like OR pd.products_name LIKE $like OR b.location LIKE $like OR b.note LIKE $like OR b.status LIKE $like)";
+        }
+        foreach (['from' => '>=', 'to' => '<='] as $key => $op) {
+            $d = (string)($opts[$key] ?? '');
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) {
+                $where[] = "b.expiry_date $op '" . $d . "'";
+            }
+        }
+        return $where;
+    }
+
+    private static function batchFrom()
+    {
+        return " FROM " . self::table() . " b
+                LEFT JOIN " . TABLE_PRODUCTS . " p ON p.products_id = b.products_id
+                LEFT JOIN " . TABLE_PRODUCTS_DESCRIPTION . " pd
+                  ON pd.products_id = b.products_id AND pd.language_id = " . (int)$_SESSION['languages_id'];
+    }
+
+    /** Total batches matching a list view (for pagination). */
+    public static function batchesCount($status = null, $q = '', array $opts = [])
     {
         global $db;
         self::ensureSchema();
         if ($status === null) $status = self::activeStatus();
-        $where = [self::notDisabledSql('b')];
-        if ($status !== 'all') $where[] = "b.status = '" . zen_db_input($status) . "'";
-        if ($q !== '') {
-            $like = "'%" . zen_db_input($q) . "%'";
-            $where[] = "(p.products_model LIKE $like OR pd.products_name LIKE $like OR b.location LIKE $like OR b.note LIKE $like)";
-        }
+        $rs = $db->Execute("SELECT COUNT(*) AS c" . self::batchFrom()
+            . " WHERE " . implode(' AND ', self::batchWhere($status, $q, $opts)));
+        return $rs->EOF ? 0 : (int)$rs->fields['c'];
+    }
+
+    /**
+     * Batches for a list view, soonest expiry first. $opts per/offset
+     * page the result (no per = every matching batch, as before).
+     */
+    public static function batches($status = null, $q = '', array $opts = [])
+    {
+        global $db;
+        self::ensureSchema();
+        if ($status === null) $status = self::activeStatus();
         $sql = "SELECT b.*, p.products_model, p.products_quantity, p.products_status, pd.products_name,
                 (SELECT COALESCE(SUM(b2.batch_qty),0) FROM " . self::table() . " b2
                   WHERE b2.products_id = b.products_id AND b2.status = '"
-                . zen_db_input(self::activeStatus()) . "') AS active_batch_total
-                FROM " . self::table() . " b
-                LEFT JOIN " . TABLE_PRODUCTS . " p ON p.products_id = b.products_id
-                LEFT JOIN " . TABLE_PRODUCTS_DESCRIPTION . " pd
-                  ON pd.products_id = b.products_id AND pd.language_id = " . (int)$_SESSION['languages_id'] . "
-                " . ($where ? 'WHERE ' . implode(' AND ', $where) : '') . "
-                ORDER BY (b.expiry_date IS NULL), b.expiry_date ASC, pd.products_name ASC";
+                . zen_db_input(self::activeStatus()) . "') AS active_batch_total"
+                . self::batchFrom()
+                . " WHERE " . implode(' AND ', self::batchWhere($status, $q, $opts)) . "
+                ORDER BY (b.expiry_date IS NULL), b.expiry_date ASC, pd.products_name ASC, b.id ASC";
+        if (!empty($opts['per'])) {
+            $sql .= " LIMIT " . max(1, (int)$opts['per'])
+                . " OFFSET " . max(0, (int)($opts['offset'] ?? 0));
+        }
         $rs = $db->Execute($sql);
         $out = [];
         while (!$rs->EOF) { $out[] = $rs->fields; $rs->MoveNext(); }
@@ -311,46 +369,82 @@ class ZenxAdhesiveExpiryManager
             SUM(status='" . $active . "' AND expiry_date >= CURDATE() AND expiry_date <= DATE_ADD(CURDATE(), INTERVAL " . $days . " DAY)) AS due_soon,
             SUM(status='" . $active . "') AS active_total
             FROM " . self::table() . " b WHERE " . self::notDisabledSql('b'));
-        return [
+        $out = [
             'expired' => (int)($rs->fields['expired'] ?? 0),
             'due60' => (int)($rs->fields['due_soon'] ?? 0), // legacy key
             'due_soon' => (int)($rs->fields['due_soon'] ?? 0),
             'active' => (int)($rs->fields['active_total'] ?? 0),
+            'archived' => 0,
+            'all' => 0,
+            'by_status' => [],
         ];
+        $rs = $db->Execute("SELECT b.status, COUNT(*) AS c FROM " . self::table()
+            . " b WHERE " . self::notDisabledSql('b') . " GROUP BY b.status");
+        while (!$rs->EOF) {
+            $n = (int)$rs->fields['c'];
+            $out['by_status'][(string)$rs->fields['status']] = $n;
+            $out['all'] += $n;
+            if ((string)$rs->fields['status'] !== self::activeStatus()) $out['archived'] += $n;
+            $rs->MoveNext();
+        }
+        return $out;
     }
 
-    /** In-stock expiry-sensitive products with no active batch record (date unknown). */
-    public static function unknownCandidates($limit = null)
+    /** FROM/WHERE for the unknown-date candidate list, or null when off. */
+    private static function unknownFromWhere($q = '')
     {
-        global $db;
-        if ($limit === null) {
-            $s = self::settings();
-            $limit = max(1, min(1000, (int)($s['unknown_candidate_limit'] ?? 200)));
-        }
         $kw = self::unknownKeywords();
-        if ($kw === []) return [];
+        if ($kw === []) return null;
         $conds = [];
         foreach ($kw as $k) {
             $like = "'%" . zen_db_input($k) . "%'";
             $conds[] = "pd.products_name LIKE $like";
             $conds[] = "cd.categories_name LIKE $like";
         }
-        $sql = "SELECT p.products_id, p.products_model, p.products_quantity, pd.products_name
-                FROM " . TABLE_PRODUCTS . " p
+        $where = "p.products_status = 1 AND p.products_quantity > 0
+                  AND " . self::notDisabledSql('p') . "
+                  AND (" . implode(' OR ', $conds) . ")
+                  AND NOT EXISTS (SELECT 1 FROM " . self::table() . " b
+                                  WHERE b.products_id = p.products_id AND b.status = '"
+                . zen_db_input(self::activeStatus()) . "')";
+        if ($q !== '') {
+            $like = "'%" . zen_db_input($q) . "%'";
+            $where .= " AND (pd.products_name LIKE $like OR p.products_model LIKE $like)";
+        }
+        return " FROM " . TABLE_PRODUCTS . " p
                 JOIN " . TABLE_PRODUCTS_DESCRIPTION . " pd
                   ON pd.products_id = p.products_id AND pd.language_id = " . (int)$_SESSION['languages_id'] . "
                 LEFT JOIN " . TABLE_PRODUCTS_TO_CATEGORIES . " p2c ON p2c.products_id = p.products_id
                 LEFT JOIN " . TABLE_CATEGORIES_DESCRIPTION . " cd
                   ON cd.categories_id = p2c.categories_id AND cd.language_id = " . (int)$_SESSION['languages_id'] . "
-                WHERE p.products_status = 1 AND p.products_quantity > 0
-                  AND " . self::notDisabledSql('p') . "
-                  AND (" . implode(' OR ', $conds) . ")
-                  AND NOT EXISTS (SELECT 1 FROM " . self::table() . " b
-                                  WHERE b.products_id = p.products_id AND b.status = '"
-                . zen_db_input(self::activeStatus()) . "')
+                WHERE " . $where;
+    }
+
+    /** Total unknown-date candidates matching $q (for pagination). */
+    public static function unknownCount($q = '')
+    {
+        global $db;
+        $from = self::unknownFromWhere($q);
+        if ($from === null) return 0;
+        $rs = $db->Execute("SELECT COUNT(DISTINCT p.products_id) AS c" . $from);
+        return $rs->EOF ? 0 : (int)$rs->fields['c'];
+    }
+
+    /**
+     * In-stock expiry-sensitive products with no active batch record
+     * (date unknown), one page at a time. $per null = list_per_page.
+     */
+    public static function unknownCandidates($per = null, $offset = 0, $q = '')
+    {
+        global $db;
+        if ($per === null) $per = self::listPerPage();
+        $from = self::unknownFromWhere($q);
+        if ($from === null) return [];
+        $sql = "SELECT p.products_id, p.products_model, p.products_quantity, pd.products_name"
+                . $from . "
                 GROUP BY p.products_id
                 ORDER BY pd.products_name ASC
-                LIMIT " . (int)$limit;
+                LIMIT " . max(1, (int)$per) . " OFFSET " . max(0, (int)$offset);
         $rs = $db->Execute($sql);
         $out = [];
         while (!$rs->EOF) { $out[] = $rs->fields; $rs->MoveNext(); }

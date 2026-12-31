@@ -16,7 +16,7 @@ GPL-2.0-or-later. See INSTRUCTIONS.md.
 
 ## Upgrading from v1.0.1 or earlier (plugin renamed in v1.0.2)
 
-Copy the `ZenxAdhesiveExpiry` folder into `zc_plugins/`, then install **zenX Expiry Tracker** v1.0.13 from Admin > Plugins > Plugin Manager. Do not uninstall the old plugin first. The installer migrates the old registration, admin page and profile grants; configuration keys, settings and data are unchanged. Once v1.0.13 shows installed and enabled, delete the old plugin folder from `zc_plugins/`.
+Copy the `ZenxAdhesiveExpiry` folder into `zc_plugins/`, then install **zenX Expiry Tracker** v1.0.14 from Admin > Plugins > Plugin Manager. Do not uninstall the old plugin first. The installer migrates the old registration, admin page and profile grants; configuration keys, settings and data are unchanged. Once v1.0.14 shows installed and enabled, delete the old plugin folder from `zc_plugins/`.
 
 ## v1.0.4 (2026-12-21)
 
@@ -32,6 +32,17 @@ Edit any product > Inventory & IDs > **Enable expiry tracker for this product**.
 
 - Direct-access guards: opening a plugin PHP file by its web address now shows "Illegal Access" instead of a server error.
 
+
+## v1.0.14 (2026-12-30)
+
+Admin list pagination: the working list opens on active batches,
+soonest expiry first, with Expired, Due-soon, each finished status,
+**Archived** (used / discarded) and All as counted tabs and cards.
+Search plus an expiry-date range; batches and the unknown-date list
+page through everything at the new **List rows per page** setting
+(default 25; 10/25/50/100 in the filter), replacing the unknown-date
+list cap. Banner, snooze and admin-only behaviour unchanged; nothing
+is deleted.
 
 ## v1.0.13 (2026-12-30)
 
